@@ -18,6 +18,7 @@ iPhone 快捷指令把账单截图直传服务端 → OCR 与规则解析 → �
 [![SQLite](https://img.shields.io/badge/storage-SQLite-003B57?logo=sqlite)](#-设计亮点)
 [![LLM](https://img.shields.io/badge/LLM-DeepSeek-4D6BFE)](#-设计亮点)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/jeanzxiang-xjz/my-cfo-agent)
 
 [为什么做它](#-为什么做它) · [工作原理](#-一笔钱的旅程) · [快速上手](#-快速上手) · [架构](#-系统架构) · [设计亮点](#-设计亮点) · [Roadmap](#%EF%B8%8F-roadmap)
 
