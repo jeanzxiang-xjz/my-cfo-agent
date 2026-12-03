@@ -934,29 +934,16 @@ body.is-scrolled .rail {
   width: 34px;
   height: 34px;
   flex: none;
+  display: block;
+  object-fit: cover;
+  border-radius: 9.5px;
+  border: 1px solid var(--line-strong);
+  background: var(--ink-3);
+  transition: border-color var(--dur-2) var(--ease-out);
 }
 
-.brand-mark-plate {
-  fill: var(--ink-3);
-  stroke: var(--line-strong);
-  stroke-width: 1;
-}
-
-.brand-mark-stroke,
-.brand-mark-tick {
-  fill: none;
-  stroke: var(--jade-8);
-  stroke-width: 2;
-  stroke-linecap: round;
-}
-
-.brand-mark-tick {
-  stroke: var(--ink-7);
-  stroke-width: 1.6;
-}
-
-.brand:hover .brand-mark-tick {
-  stroke: var(--jade-6);
+.brand:hover .brand-mark {
+  border-color: color-mix(in srgb, var(--jade-6) 55%, var(--line-strong));
 }
 
 .brand-text {

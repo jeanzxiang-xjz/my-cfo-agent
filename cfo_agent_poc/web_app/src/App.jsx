@@ -1,3 +1,4 @@
+import brandMarkImage from "../assets/brand-mark.png";
 import openingImage from "../assets/opening-cfo-illustration.webp";
 import { ownerName } from "./owner.js";
 import { PHOSPHOR_ICONS } from "./phosphor-icons.js";
@@ -5,8 +6,8 @@ import { PHOSPHOR_ICONS } from "./phosphor-icons.js";
 // 首屏静态骨架。所有 id / data-* 属性都是 legacy-controller.js 的渲染契约，
 // 改名前请同步检查 src/legacy-controller.js。
 
-// 开场插画必须先解码完成，否则擦除动画会先播、图后跳出来。
-export const CRITICAL_IMAGE_URLS = [openingImage];
+// 开场插画与顶栏标识必须先解码完成，否则擦除动画会先播、图后跳出来。
+export const CRITICAL_IMAGE_URLS = [openingImage, brandMarkImage];
 
 function AppLoadingScreen() {
   return (
@@ -105,11 +106,15 @@ function Ph({ name, className = "" }) {
 
 function BrandMark() {
   return (
-    <svg className="brand-mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
-      <rect x="0.75" y="0.75" width="30.5" height="30.5" rx="9" className="brand-mark-plate" />
-      <path className="brand-mark-stroke" d="M21.5 11.2a6.6 6.6 0 1 0 0 9.6" />
-      <path className="brand-mark-tick" d="M9 22.6h14" />
-    </svg>
+    <img
+      className="brand-mark"
+      src={brandMarkImage}
+      alt=""
+      width={34}
+      height={34}
+      aria-hidden="true"
+      decoding="async"
+    />
   );
 }
 

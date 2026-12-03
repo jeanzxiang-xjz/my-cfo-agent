@@ -305,7 +305,16 @@ AUTH_PAGE = """<!doctype html>
           0 56px 110px -28px rgba(3, 6, 5, 0.78),
           inset 0 1px 0 rgba(255, 255, 255, 0.04);
       }
-      .mark { display: block; width: 36px; height: 36px; margin-bottom: 22px; }
+      .mark {
+        display: block;
+        width: 36px;
+        height: 36px;
+        margin-bottom: 22px;
+        border-radius: 10px;
+        border: 1px solid var(--line-strong);
+        background: var(--ink-3);
+        object-fit: cover;
+      }
       h1 {
         margin: 0 0 6px;
         color: var(--text-strong);
@@ -388,11 +397,7 @@ AUTH_PAGE = """<!doctype html>
   </head>
   <body>
     <main>
-      <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
-        <rect x="0.75" y="0.75" width="30.5" height="30.5" rx="9" fill="#141a18" stroke="#2b3733" />
-        <path d="M21.5 11.2a6.6 6.6 0 1 0 0 9.6" fill="none" stroke="#58cda4" stroke-width="2" stroke-linecap="round" />
-        <path d="M9 22.6h14" stroke="#3a4844" stroke-width="1.6" stroke-linecap="round" />
-      </svg>
+      <img class="mark" src="/apple-touch-icon-120x120.png" alt="" width="36" height="36" aria-hidden="true" />
       <h1>{heading}</h1>
       <p class="lede">{lede}</p>
       <form method="post" action="{action}">
