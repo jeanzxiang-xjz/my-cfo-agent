@@ -77,15 +77,32 @@ def portable_image_path(image_path: str | Path | None, root_dir: str | Path | No
 FIELD_LABELS = [
     "当前状态",
     "支付时间",
+    "创建时间",
+    "付款时间",
+    "下单时间",
+    "交易时间",
     "付款方式",
     "商品",
     "商品说明",
     "支付奖励",
+    "支付优惠",
+    "立减优惠",
+    "商家优惠",
+    "优惠金额",
+    "优惠信息",
+    "订单原价",
+    "商品总价",
+    "实付金额",
+    "退款记录",
     "商户全称",
     "收单机构",
     "清算机构",
     "收款方全称",
+    "收款方备注",
+    "转账说明",
     "支付方式",
+    "下单平台",
+    "消费类型",
     "订单号",
     "交易单号",
     "转账时间",
@@ -94,6 +111,8 @@ FIELD_LABELS = [
     "商户单号",
     "经营单号",
     "商家小程序",
+    "小票",
+    "电子小票",
     "账单分类",
     "标签",
     "账单服务",
@@ -660,6 +679,167 @@ def first_field(text: str, labels: list[str]) -> str | None:
     return None
 
 
+PAYMENT_METHOD_LABELS = ("支付方式", "付款方式")
+PAYMENT_METHOD_MAX_LEN = 30
+
+# 支付方式紧跟着的其它常见标签、优惠提示或联系信息：即使和值挤在同一行或不在 FIELD_LABELS 里，也不能吞进来。
+PAYMENT_METHOD_STOP_PREFIXES = tuple(
+    sorted(
+        set(FIELD_LABELS)
+        | {
+            "收款方",
+            "交易对方",
+            "对方账户",
+            "消费说明",
+            "备注",
+            "账单备注",
+            "账单月份",
+            "所属账单",
+            "还款日",
+            "花呗分期",
+            "分期详情",
+            "账单分期",
+            "积分奖励",
+            "积分抵扣",
+            "红包抵扣",
+            "已享",
+            "已优惠",
+            "已减",
+            "已省",
+            "立减",
+            "满减",
+            "优惠",
+            "抵扣",
+            "立即领取",
+            "已领取",
+            "查看",
+            "扣款",
+            "位置",
+            "发票",
+            "开发票",
+            "联系电话",
+            "邮箱",
+        },
+        key=len,
+        reverse=True,
+    )
+)
+
+PAYMENT_METHOD_INLINE_STOP = re.compile(
+    r"(?:"
+    + "|".join(re.escape(item) for item in PAYMENT_METHOD_STOP_PREFIXES if item not in PAYMENT_METHOD_LABELS)
+    + r"|\d{4}[-/年]\d{1,2}[-/月]\d{1,2}|\d{1,2}:\d{2}:\d{2}|[-+￥¥]\s*\d+(?:\.\d{1,2})?|\d{8,}|[A-Za-z0-9_-]{12,})"
+)
+
+PAYMENT_METHOD_CONTINUATION_START = re.compile(
+    r"^(?:[（(+＋]|(?:信用卡|储蓄卡|借记卡|卡|尾号|通|宝)(?:[（(]\d{4}[)）])?[>＞›〉]*$)"
+)
+
+
+def _is_payment_method_stop_line(line: str) -> bool:
+    stripped = line.strip()
+    if not stripped:
+        return True
+    compact = compact_text(stripped)
+    if stripped in FIELD_LABELS or compact in FIELD_LABELS or FIELD_NOISE_LINE.match(compact):
+        return True
+    if any(
+        compact.startswith(prefix) and prefix not in PAYMENT_METHOD_LABELS
+        for prefix in PAYMENT_METHOD_STOP_PREFIXES
+    ):
+        return True
+    if "@" in compact:
+        return True
+    if re.search(r"\d{4}[-/年]\d{1,2}[-/月]\d{1,2}|\d{1,2}:\d{2}:\d{2}", compact):
+        return True
+    if re.search(r"[-+￥¥]\d+(?:\.\d{1,2})?|\d+\.\d{2}元", compact):
+        return True
+    if re.search(r"\d{8,}|[A-Za-z0-9_-]{12,}", compact):
+        return True
+    return False
+
+
+def _clean_payment_method(value: str) -> str | None:
+    cleaned = re.sub(r"\s{2,}", " ", value.strip())
+    # 同一行里若 OCR 把后续标签/单号/时间/优惠拼在支付方式后面，截断到分隔前。
+    match = re.search(r"\s+" + PAYMENT_METHOD_INLINE_STOP.pattern, cleaned)
+    if match:
+        cleaned = cleaned[: match.start()]
+    cleaned = CJK_GAP.sub("", cleaned)
+    cleaned = cleaned.strip(" ：:>＞›〉")
+    return cleaned or None
+
+
+def _is_payment_method_continuation(first: str, nxt: str) -> bool:
+    """只允许真正的支付方式折行（未闭合括号、括号卡号、卡种尾缀、组合支付 + 续行）拼回同一行。"""
+    if _is_payment_method_stop_line(nxt):
+        return False
+    compact_next = compact_text(nxt)
+    if not compact_next:
+        return False
+    open_parens = first.count("(") + first.count("（")
+    close_parens = first.count(")") + first.count("）")
+    looks_wrapped = open_parens > close_parens or bool(PAYMENT_METHOD_CONTINUATION_START.match(compact_next))
+    if not looks_wrapped:
+        return False
+    combined = _clean_payment_method(f"{first} {nxt}")
+    return bool(combined and len(combined) <= PAYMENT_METHOD_MAX_LEN)
+
+
+def extract_payment_method(text: str) -> str | None:
+    """
+    抽取「支付方式 / 付款方式」，避免普通 extract_field 贪婪吞行把后续优惠、单号或未知标签窜进支付方式。
+    默认只取标签后的第一行（或同行值），仅在明显属于支付方式折行时拼接下一行。
+    """
+    lines = text.splitlines()
+    for label in PAYMENT_METHOD_LABELS:
+        for index, line in enumerate(lines):
+            stripped = line.strip()
+            inline_value: str | None = None
+            if stripped == label:
+                next_start = index + 1
+            elif stripped.startswith(label) and len(stripped) > len(label) and stripped[len(label)] in " :：":
+                inline_value = stripped[len(label) :].strip(" :：")
+                next_start = index + 1
+            else:
+                continue
+
+            first_clean: str | None = None
+            scan_start = next_start
+            if inline_value:
+                candidate_clean = _clean_payment_method(inline_value)
+                if candidate_clean and not _is_payment_method_stop_line(candidate_clean):
+                    first_clean = candidate_clean
+            else:
+                for offset, following in enumerate(lines[next_start:]):
+                    candidate = following.strip()
+                    if not candidate:
+                        continue
+                    candidate_clean = _clean_payment_method(candidate)
+                    if not candidate_clean or _is_payment_method_stop_line(candidate_clean):
+                        break
+                    first_clean = candidate_clean
+                    scan_start = next_start + offset + 1
+                    break
+
+            if not first_clean:
+                continue
+
+            # 最多看紧邻的下一条非空行：只有明确是支付方式折行才拼，否则立刻收口。
+            for following in lines[scan_start:]:
+                candidate = following.strip()
+                if not candidate:
+                    continue
+                if _is_payment_method_continuation(first_clean, candidate):
+                    merged = _clean_payment_method(f"{first_clean} {candidate}")
+                    if merged:
+                        first_clean = merged
+                break
+
+            return first_clean
+    return None
+
+
 def clean_product(product: str | None) -> str | None:
     if not product:
         return None
@@ -1167,7 +1347,7 @@ def parse_bill_text(text: str, source: str = "ios_shortcut", source_hint: str | 
             if amount > 0:
                 status = "partially_refunded"
 
-    payment_method = first_field(text, ["支付方式", "付款方式"])
+    payment_method = extract_payment_method(text)
     bank_name, card_type, card_last4 = parse_payment_method(payment_method)
 
     parsed: dict[str, Any] = {

@@ -532,9 +532,14 @@ function IntelligencePanel() {
           <span className="micro-label">最大单笔</span>
           <strong id="largestSpend">--</strong>
         </div>
-        <div className="stat">
-          <span className="micro-label">解析置信</span>
-          <strong id="confidenceScore">--</strong>
+        <div className="stat" id="topCategoryStat">
+          <span className="micro-label stat-top-category-label" id="topCategoryLabel">
+            <span className="stat-category-dot" id="topCategoryDot" aria-hidden="true" hidden />
+            <span className="stat-category-text" id="topCategoryLabelText">
+              最大支出
+            </span>
+          </span>
+          <strong id="topCategoryShare">--</strong>
         </div>
       </div>
 

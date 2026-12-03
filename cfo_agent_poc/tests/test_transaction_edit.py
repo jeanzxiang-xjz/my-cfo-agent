@@ -140,6 +140,36 @@ class TransactionEditTests(unittest.TestCase):
         server.update_transaction_fields(self.uid, {"card_last4": ""})
         self.assertEqual(self.overrides(), {})
 
+    def test_untouched_legacy_long_payment_method_does_not_block_category_edit(self) -> None:
+        """历史 OCR 窜行留下超过 30 字的支付方式时，只改分类不应被支付方式长度校验拦住。"""
+        corrupted = "招商银行信用卡（9063） 立减优惠 0.50元 交易单号 450000043820261012"
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute(
+                "update transactions set payment_method = ? where transaction_uid = ?",
+                (corrupted, self.uid),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        before = self.row()
+        result = server.update_transaction_fields(self.uid, {
+            "amount": str(before["amount"]),
+            "paid_at": before["paid_at"],
+            "merchant": before["merchant"],
+            "category": "digital_services",
+            "payment_method": corrupted,
+        })
+        self.assertTrue(result["ok"], result.get("answer"))
+        self.assertEqual(result["saved_fields"], ["category"])
+        self.assertEqual(self.row()["category"], "digital_services")
+
+        # 但如果用户主动把支付方式改成超过 30 字的新值，校验仍然生效
+        rejected = server.update_transaction_fields(self.uid, {"payment_method": "长" * 31})
+        self.assertFalse(rejected["ok"])
+        self.assertIn("最多", rejected["answer"])
+
     # --------------------- 分类元数据的边界 ---------------------
 
     def test_changing_category_marks_it_manual(self) -> None:

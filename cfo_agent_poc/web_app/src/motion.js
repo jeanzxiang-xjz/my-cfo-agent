@@ -240,7 +240,7 @@
     "#avgDailySpend",
     "#txnCount",
     "#largestSpend",
-    "#confidenceScore",
+    "#topCategoryShare",
     "#signalMeta",
     "#categoryCount",
   ];

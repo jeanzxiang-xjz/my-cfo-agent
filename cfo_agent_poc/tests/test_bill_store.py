@@ -239,6 +239,59 @@ class MerchantAndItemExtractionTests(unittest.TestCase):
             with self.subTest(product=product):
                 self.assertEqual(store_from_platform_product(product), expected)
 
+    def test_payment_method_does_not_swallow_following_lines_or_noise(self) -> None:
+        """支付方式后面遇到未收录标签、同行单号、优惠文案或无关折行时，不能窜行吞进支付方式。"""
+        base = "账单详情\n示例门店\n-28.50\n支付成功\n支付时间\n2026-08-20 12:15:00\n"
+        cases = [
+            # 后续是未收录标签 + 值
+            (
+                base + "付款方式\n花呗>\n立减优惠\n0.50元\n账单分期\n已免息",
+                "花呗",
+                None,
+            ),
+            # 后续标签与单号挤在同一行
+            (
+                base + "支付方式\n招商银行信用卡（9063）\n交易单号 4500000438202610125140298648",
+                "招商银行信用卡（9063）",
+                "9063",
+            ),
+            # 同一行里支付方式后面直接拼了优惠/单号
+            (
+                base + "支付方式\n零钱 交易单号 4200002345202607121234567890",
+                "零钱",
+                None,
+            ),
+            # 后续紧跟随机立减 / 联系方式
+            (
+                base + "支付方式\n示例银行信用卡（1234）\n已享随机立减0.28元\n联系电话 13812345678",
+                "示例银行信用卡（1234）",
+                "1234",
+            ),
+            # 后续紧跟完全未知的普通说明行
+            (
+                base + "支付方式\n零钱通\n本次交易享免费额度\n订单号\n202608200001",
+                "零钱通",
+                None,
+            ),
+            # 真正属于支付方式的合法折行：括号折到下一行，必须完整保留
+            (
+                base + "付款方式\n支付宝小荷包\n（我们的家庭小荷包）>\n商品说明\n午餐",
+                "支付宝小荷包（我们的家庭小荷包）",
+                None,
+            ),
+            # 真正属于支付方式的合法折行：银行卡尾号折到下一行
+            (
+                base + "支付方式\n招商银行信用卡\n（9063）\n商户单号\n202608200002",
+                "招商银行信用卡（9063）",
+                "9063",
+            ),
+        ]
+        for raw_text, expected_method, expected_last4 in cases:
+            with self.subTest(expected=expected_method):
+                parsed = parse_bill_text(raw_text, source_hint="alipay")
+                self.assertEqual(parsed.payment_method, expected_method)
+                self.assertEqual(parsed.card_last4, expected_last4)
+
 
 class RefundParsingTests(unittest.TestCase):
     """付出去又退回的支付账单记净额支出；单独的退款到账页才是收入。"""

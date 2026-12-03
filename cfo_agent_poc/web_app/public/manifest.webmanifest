@@ -1,0 +1,24 @@
+{
+  "name": "Jeanz CFO · 私人财务大脑",
+  "short_name": "Jeanz CFO",
+  "description": "把微信、支付宝的账单截图变成可追溯的本地账本，配一个读得懂你账本的 CFO Agent。",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0a0e0d",
+  "theme_color": "#0a0e0d",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -722,11 +722,6 @@ function groupByDay(transactions) {
   }, {});
 }
 
-function averageConfidence(transactions) {
-  if (!transactions.length) return 0;
-  return Math.round((transactions.reduce((total, tx) => total + Number(tx.confidence || 0), 0) / transactions.length) * 100);
-}
-
 function formatMoney(value) {
   return currency.format(Number(value || 0));
 }
@@ -1813,8 +1808,16 @@ function paymentLabel(app) {
 function evidenceSourceLabel(value) {
   const labels = {
     rule: "规则分类",
+    local_rule: "规则分类",
+    local_industry: "行业规则",
+    platform_category: "账单分类",
+    merchant_memory: "商户记忆",
     llm: "Agent 分类",
+    deepseek: "Agent 分类",
+    deepseek_low: "Agent 分类（低置信）",
     manual: "手动修正",
+    manual_override: "手动修正",
+    unresolved: "待确认",
     legacy: "历史字段",
     none: "尚未分类",
   };
@@ -1855,9 +1858,9 @@ const EVIDENCE_EDIT_FIELDS = [
   { name: "direction", label: "收支方向", type: "direction", embedded: true },
   // step=1 保留秒：不带秒的话，光打开再保存就会把秒抹成 00，被记成一次「校正」。
   { name: "paid_at", label: "交易时间", type: "datetime-local", attrs: 'step="1" required' },
-  { name: "merchant", label: "商户", type: "text", attrs: 'maxlength="60" placeholder="未识别"' },
-  { name: "thing", label: "消费内容", type: "text", attrs: 'maxlength="40" placeholder="未识别"' },
   { name: "category", label: "分类", type: "select" },
+  { name: "thing", label: "消费内容", type: "text", attrs: 'maxlength="40" placeholder="未识别"' },
+  { name: "merchant", label: "商户", type: "text", attrs: 'maxlength="60" placeholder="未识别"' },
   { name: "payment_app", label: "支付渠道", type: "select" },
   { name: "payment_method", label: "支付方式", type: "text", attrs: 'maxlength="30" placeholder="未识别"' },
   { name: "card_last4", label: "卡片尾号", type: "text", attrs: 'maxlength="4" inputmode="numeric" placeholder="4 位数字"' },
@@ -1997,9 +2000,9 @@ function parsedFieldsSection(payload, editing) {
       <div class="evidence-grid">
         ${evidenceAmountField(tx, { edited: edited.has("amount") || edited.has("direction") })}
         ${evidenceField("交易时间", displayDateTime(tx.paid_at), { edited: edited.has("paid_at") })}
-        ${evidenceField("商户", tx.merchant, { edited: edited.has("merchant") })}
-        ${evidenceField("消费内容", tx.thing || tx.product, { edited: edited.has("thing") })}
         ${evidenceField("分类", categoryLabel(tx.category), { edited: edited.has("category") })}
+        ${evidenceField("消费内容", tx.thing || tx.product, { edited: edited.has("thing") })}
+        ${evidenceField("商户", tx.merchant, { edited: edited.has("merchant") })}
         ${evidenceField("支付渠道", paymentLabel(tx.payment_app), { edited: edited.has("payment_app") })}
         ${evidenceField("支付方式", tx.payment_method, { edited: edited.has("payment_method") })}
         ${evidenceField("卡片尾号", tx.card_last4 ? `•••• ${tx.card_last4}` : null, { edited: edited.has("card_last4") })}
@@ -3788,10 +3791,57 @@ function evidenceDeleteSection(payload) {
   `;
 }
 
+function evidenceDiagnosticsSection(payload) {
+  const tx = payload.transaction || {};
+  const warnings = Array.isArray(payload.parse_warnings) ? payload.parse_warnings : [];
+  const uniqueWarnings = [...new Set(warnings.map(parseWarningLabel))];
+  const ocrConfidence = Number.isFinite(Number(tx.confidence)) ? `${Math.round(Number(tx.confidence) * 100)}%` : null;
+  const sourceLabel = evidenceSourceLabel(tx.classification_source);
+  const summaryText = [ocrConfidence ? `OCR ${ocrConfidence}` : null, sourceLabel].filter(Boolean).join(" · ") || "查看详情";
+  const ocrText = payload.ocr_text || "";
+  const ocrLines = ocrText ? ocrText.trim().split(/\r?\n/).filter(Boolean).length : 0;
+
+  return `
+    <section class="evidence-section" aria-labelledby="diagnosticsHeading">
+      <details class="evidence-disclosure" data-evidence-diagnostics>
+        <summary class="evidence-disclosure-summary">
+          <span class="evidence-disclosure-lead">
+            <span class="evidence-disclosure-title" id="diagnosticsHeading">识别依据与 OCR 原文</span>
+            ${uniqueWarnings.length
+              ? `<span class="evidence-disclosure-alert" title="存在 ${uniqueWarnings.length} 条解析提醒，展开查看">${uniqueWarnings.length} 条提醒</span>`
+              : ""}
+          </span>
+          <span class="evidence-disclosure-tail">
+            <span class="evidence-disclosure-preview">${escapeHtml(summaryText)}</span>
+            ${ph("caret-down", "evidence-disclosure-caret")}
+          </span>
+        </summary>
+        <div class="evidence-disclosure-body">
+          <div class="evidence-subgrid">
+            ${evidenceField("OCR 解析可信度", ocrConfidence)}
+            ${evidenceField("分类来源", sourceLabel)}
+            ${evidenceField("分类可信度", Number(tx.classification_confidence) > 0 ? `${Math.round(Number(tx.classification_confidence) * 100)}%` : "未提供")}
+            ${evidenceField("交易编号", tx.transaction_uid)}
+          </div>
+          ${uniqueWarnings.length
+            ? `<div class="evidence-warning"><strong>解析提醒</strong>${uniqueWarnings.map((warning) => `<div>${escapeHtml(warning)}</div>`).join("")}</div>`
+            : `<div class="evidence-note">没有发现仍需处理的解析提醒。分类只使用结构化字段，不会把原始 OCR 文本发送给 DeepSeek。</div>`}
+          <div class="evidence-ocr-block">
+            <div class="evidence-ocr-head">
+              <span class="evidence-ocr-label">OCR 原文</span>
+              ${ocrLines ? `<span class="evidence-ocr-meta">${ocrLines} 行</span>` : ""}
+            </div>
+            <pre class="ocr-text">${escapeHtml(ocrText || "没有保存 OCR 文本。")}</pre>
+          </div>
+        </div>
+      </details>
+    </section>
+  `;
+}
+
 function renderEvidence(payload, { editing = false } = {}) {
   state.evidencePayload = payload;
   const tx = payload.transaction || {};
-  const warnings = Array.isArray(payload.parse_warnings) ? payload.parse_warnings : [];
   const missing = transactionCorrectionFields(tx);
   const status = $("evidenceStatus");
   status.textContent = missing.length ? "待订正" : tx.classification_status === "pending" ? "等待分类" : "证据完整";
@@ -3816,20 +3866,7 @@ function renderEvidence(payload, { editing = false } = {}) {
     <section class="evidence-section" aria-labelledby="parsedHeading" data-parsed-host>
       ${parsedFieldsSection(payload, editing)}
     </section>
-    <section class="evidence-section" aria-labelledby="basisHeading">
-      <h3 id="basisHeading">识别依据</h3>
-      <div class="evidence-grid">
-        ${evidenceField("OCR 解析可信度", Number.isFinite(Number(tx.confidence)) ? `${Math.round(Number(tx.confidence) * 100)}%` : null)}
-        ${evidenceField("分类来源", evidenceSourceLabel(tx.classification_source))}
-        ${evidenceField("分类可信度", Number(tx.classification_confidence) > 0 ? `${Math.round(Number(tx.classification_confidence) * 100)}%` : "未提供")}
-        ${evidenceField("交易编号", tx.transaction_uid)}
-      </div>
-      ${warnings.length ? `<div class="evidence-warning"><strong>解析提醒</strong>${[...new Set(warnings.map(parseWarningLabel))].map((warning) => `<div>${escapeHtml(warning)}</div>`).join("")}</div>` : `<div class="evidence-note">没有发现仍需处理的解析提醒。分类只使用结构化字段，不会把原始 OCR 文本发送给 DeepSeek。</div>`}
-    </section>
-    <section class="evidence-section" aria-labelledby="ocrHeading">
-      <h3 id="ocrHeading">OCR 原文</h3>
-      <pre class="ocr-text">${escapeHtml(payload.ocr_text || "没有保存 OCR 文本。")}</pre>
-    </section>
+    ${evidenceDiagnosticsSection(payload)}
     ${evidenceDeleteSection(payload)}
   `;
 }
@@ -4096,7 +4133,9 @@ function renderMetrics() {
   const selected = scopedTransactions(state.period);
   const selectedSpend = sum(selected);
   const maxTx = largest(selected);
-  const selectedCategories = Object.keys(groupByCategory(selected));
+  const groupedCategories = groupByCategory(selected);
+  const categoryEntries = Object.entries(groupedCategories).sort((a, b) => b[1].amount - a[1].amount);
+  const selectedCategories = Object.keys(groupedCategories);
 
   $("periodLabel").textContent = periodName();
   $("analysisTitle").textContent = consumptionAnalysisTitle();
@@ -4116,7 +4155,32 @@ function renderMetrics() {
     : "--";
   $("txnCount").textContent = `${selected.length} 笔`;
   $("largestSpend").textContent = maxTx ? formatMoney(maxTx.amount) : "--";
-  $("confidenceScore").textContent = selected.length ? `${averageConfidence(selected)}%` : "--";
+
+  // 与下方「支出去向」保持完全同一口径（正向消费分类金额总和作分母），避免两处占比打架。
+  const categoryTotal = categoryEntries.reduce((acc, [, value]) => acc + value.amount, 0);
+  const topEntry = categoryEntries[0] && categoryEntries[0][1].amount > 0 ? categoryEntries[0] : null;
+  const topCategoryStat = $("topCategoryStat");
+  const topCategoryDot = $("topCategoryDot");
+  const topCategoryLabelText = $("topCategoryLabelText");
+  const topCategoryShare = $("topCategoryShare");
+  if (topEntry && categoryTotal > 0) {
+    const [topKey, topInfo] = topEntry;
+    const topName = categoryLabel(topKey);
+    const share = Math.round((topInfo.amount / categoryTotal) * 100);
+    topCategoryDot.hidden = false;
+    topCategoryDot.style.setProperty("--seg-color", categoryColor(topKey));
+    topCategoryLabelText.textContent = `最大支出 · ${topName}`;
+    topCategoryShare.textContent = `${share}%`;
+    if (topCategoryStat) {
+      topCategoryStat.title = `${topName} · ${topInfo.count} 笔共 ${formatMoney(topInfo.amount)}（占当期支出 ${share}%）`;
+    }
+  } else {
+    topCategoryDot.hidden = true;
+    topCategoryDot.style.removeProperty("--seg-color");
+    topCategoryLabelText.textContent = "最大支出";
+    topCategoryShare.textContent = "--";
+    if (topCategoryStat) topCategoryStat.removeAttribute("title");
+  }
   $("signalMeta").textContent = `${periodLabel()} · ${selected.length} 笔样本`;
 
   const stateChip = $("analysisState");

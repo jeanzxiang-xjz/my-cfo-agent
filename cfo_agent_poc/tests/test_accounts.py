@@ -341,6 +341,63 @@ class AccountHttpTests(LiveServerCase):
         status, _, _ = browser.request("POST", "/api/v1/login", form={"email": "alice@example.com", "password": "password1"})
         self.assertEqual(status, 429)
 
+    def test_ios_home_screen_icons_and_manifest_are_publicly_accessible(self) -> None:
+        guest = self.browser()
+        png_paths = [
+            "/apple-touch-icon.png",
+            "/apple-touch-icon-precomposed.png",
+            "/apple-touch-icon-180x180.png",
+            "/apple-touch-icon-180x180-precomposed.png",
+            "/apple-touch-icon-167x167.png",
+            "/apple-touch-icon-152x152.png",
+            "/apple-touch-icon-120x120.png",
+            "/icon-192.png",
+            "/icon-512.png",
+            "/favicon-32x32.png",
+        ]
+        for path in png_paths:
+            status, headers, body = guest.request("GET", path)
+            self.assertEqual(status, 200, f"{path} 未登录时也应直接返回 200")
+            self.assertEqual(headers["Content-Type"], "image/png")
+            self.assertTrue(body.startswith(b"\x89PNG\r\n\x1a\n"), f"{path} 应为合法 PNG")
+            self.assertIn("max-age=", headers["Cache-Control"])
+            self.assertNotIn("no-store", headers["Cache-Control"])
+
+        head_status, head_headers, head_body = guest.request("HEAD", "/apple-touch-icon.png")
+        self.assertEqual(head_status, 200)
+        self.assertEqual(head_headers["Content-Type"], "image/png")
+        self.assertGreater(int(head_headers["Content-Length"]), 0)
+        self.assertEqual(head_body, b"")
+
+        # HEAD 不会绕过未登录接口鉴权
+        self.assertEqual(guest.request("HEAD", "/data.json")[0], 401)
+
+        ico_status, ico_headers, ico_body = guest.request("GET", "/favicon.ico")
+        self.assertEqual(ico_status, 200)
+        self.assertEqual(ico_headers["Content-Type"], "image/x-icon")
+        self.assertGreater(len(ico_body), 0)
+
+        mf_status, mf_headers, mf_body = guest.request("GET", "/manifest.webmanifest")
+        self.assertEqual(mf_status, 200)
+        self.assertIn("application/manifest+json", mf_headers["Content-Type"])
+        manifest = json.loads(mf_body.decode("utf-8"))
+        self.assertEqual(manifest["short_name"], "Jeanz CFO")
+        self.assertEqual(manifest["display"], "standalone")
+        self.assertEqual([icon["src"] for icon in manifest["icons"]], ["/icon-192.png", "/icon-512.png"])
+
+        # 登录页和已登录首页都必须带齐 iOS 主屏幕图标与标题声明
+        login_status, _, login_html = guest.request("GET", "/login")
+        self.assertEqual(login_status, 200)
+        alice = self.register("alice@example.com")
+        home_status, _, home_html = alice.request("GET", "/")
+        self.assertEqual(home_status, 200)
+        for page_name, raw_html in (("login", login_html), ("home", home_html)):
+            text = raw_html.decode("utf-8")
+            self.assertIn('rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png"', text, page_name)
+            self.assertIn('rel="manifest" href="/manifest.webmanifest"', text, page_name)
+            self.assertIn('name="apple-mobile-web-app-title" content="Jeanz CFO"', text, page_name)
+            self.assertIn('name="apple-mobile-web-app-capable" content="yes"', text, page_name)
+
 
 if __name__ == "__main__":
     unittest.main()

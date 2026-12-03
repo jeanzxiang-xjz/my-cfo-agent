@@ -904,7 +904,7 @@ body.motion-ready .app-shell {
   align-items: center;
   gap: var(--sp-4) var(--sp-6);
   min-height: var(--rail-h);
-  padding: var(--sp-2) var(--gutter);
+  padding: calc(var(--sp-2) + env(safe-area-inset-top)) var(--gutter) var(--sp-2);
   border-bottom: 1px solid transparent;
   background: transparent;
   transition:
@@ -2945,12 +2945,40 @@ body.chat-expanded-open {
   display: grid;
   align-content: center;
   gap: 8px;
+  min-width: 0;
   min-height: 88px;
   padding: var(--sp-4) var(--sp-5);
 }
 
 .stat + .stat {
   border-left: 1px solid var(--line);
+}
+
+.stat-top-category-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.stat-category-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--seg-color, var(--muted-dim));
+}
+
+.stat-category-dot[hidden] {
+  display: none;
+}
+
+.stat-category-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .stat strong {
@@ -7307,6 +7335,226 @@ svg.category-symbol {
   overflow-wrap: anywhere;
 }
 
+/* ---------------- 识别依据与 OCR 原文：二次折叠展开 ---------------- */
+
+.evidence-disclosure {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--ink-1);
+  transition: border-color var(--dur-2) var(--ease-out);
+}
+
+.evidence-disclosure:hover,
+.evidence-disclosure[open] {
+  border-color: var(--line-strong);
+}
+
+.evidence-disclosure-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  min-height: 40px;
+  padding: 9px var(--sp-4);
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+  transition: background var(--dur-2) var(--ease-out);
+}
+
+.evidence-disclosure-summary::-webkit-details-marker {
+  display: none;
+}
+
+.evidence-disclosure-summary:hover {
+  background: color-mix(in srgb, var(--ink-3) 36%, var(--ink-1));
+}
+
+.evidence-disclosure-summary:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1.5px var(--jade-8);
+}
+
+.evidence-disclosure[open] > .evidence-disclosure-summary {
+  border-bottom: 1px solid var(--line);
+}
+
+.evidence-disclosure-lead {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.evidence-disclosure-title {
+  color: var(--text);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* 存在解析提醒时紧贴标题旁的小标记：琥珀色圆点 + 紧凑胶囊，温和吸引进一步展开 */
+.evidence-disclosure-alert {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  min-height: 20px;
+  padding: 0 8px 0 6px;
+  border: 1px solid var(--amber-6);
+  border-radius: var(--r-full);
+  background: var(--amber-bg);
+  color: var(--amber-8);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.evidence-disclosure-alert::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--amber-8);
+}
+
+.evidence-disclosure-tail {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.evidence-disclosure-preview {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted-dim);
+  font-size: var(--fs-micro);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.evidence-disclosure-caret {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--muted-dim);
+  transition: transform var(--dur-2) var(--ease-out), color var(--dur-2) var(--ease-out);
+}
+
+.evidence-disclosure-summary:hover .evidence-disclosure-caret,
+.evidence-disclosure[open] > .evidence-disclosure-summary .evidence-disclosure-caret {
+  color: var(--text);
+}
+
+.evidence-disclosure[open] > .evidence-disclosure-summary .evidence-disclosure-caret {
+  transform: rotate(180deg);
+}
+
+.evidence-disclosure-body {
+  display: grid;
+  gap: var(--sp-3);
+  padding-bottom: var(--sp-4);
+  background: var(--ink-1);
+}
+
+.evidence-disclosure[open] > .evidence-disclosure-body {
+  animation: evidenceDisclosureReveal 180ms var(--ease-out);
+}
+
+@keyframes evidenceDisclosureReveal {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.evidence-subgrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-bottom: 1px solid var(--line);
+}
+
+.evidence-subgrid .evidence-field {
+  gap: 4px;
+  padding: 10px var(--sp-4);
+  background: transparent;
+}
+
+.evidence-subgrid .evidence-field:nth-child(2n) {
+  border-right: 0;
+}
+
+.evidence-subgrid .evidence-field:nth-last-child(-n + 2) {
+  border-bottom: 0;
+}
+
+.evidence-subgrid .evidence-field strong {
+  color: var(--text);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  line-height: 1.45;
+}
+
+.evidence-disclosure-body .evidence-warning,
+.evidence-disclosure-body .evidence-note {
+  margin: 0 var(--sp-4);
+  padding: var(--sp-3) var(--sp-4);
+  border-radius: var(--r-md);
+  font-size: var(--fs-xs);
+}
+
+.evidence-ocr-block {
+  display: grid;
+  gap: 6px;
+  padding: 0 var(--sp-4);
+}
+
+.evidence-ocr-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.evidence-ocr-label,
+.evidence-ocr-meta {
+  color: var(--muted-dim);
+  font-size: var(--fs-micro);
+  font-weight: 500;
+}
+
+.evidence-ocr-meta {
+  font-variant-numeric: tabular-nums;
+}
+
+.evidence-disclosure-body .ocr-text {
+  max-height: 240px;
+  padding: var(--sp-3);
+  border-radius: var(--r-md);
+  background: var(--ink-0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .evidence-disclosure-caret {
+    transition: none;
+  }
+
+  .evidence-disclosure[open] > .evidence-disclosure-body {
+    animation: none;
+  }
+}
+
 /* — 趋势 — */
 .trend-control {
   display: flex;
@@ -10062,7 +10310,7 @@ svg.category-symbol {
 
   .evidence-drawer {
     width: 100%;
-    padding: var(--sp-5) var(--sp-4) max(var(--sp-6), env(safe-area-inset-bottom));
+    padding: max(var(--sp-5), env(safe-area-inset-top)) var(--sp-4) max(var(--sp-6), env(safe-area-inset-bottom));
     border-left: 0;
     transform: translateY(28px);
   }
@@ -10071,8 +10319,22 @@ svg.category-symbol {
     transform: none;
   }
 
-  .evidence-grid {
+  .evidence-grid,
+  .evidence-subgrid {
     grid-template-columns: 1fr;
+  }
+
+  .evidence-subgrid .evidence-field {
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .evidence-subgrid .evidence-field:last-child {
+    border-bottom: 0;
+  }
+
+  .evidence-disclosure-summary {
+    padding: 9px var(--sp-3);
   }
 
   .modal-header,
@@ -10081,6 +10343,10 @@ svg.category-symbol {
   .trend-layout {
     padding-left: var(--sp-4);
     padding-right: var(--sp-4);
+  }
+
+  .modal-header {
+    padding-top: max(var(--sp-5), env(safe-area-inset-top));
   }
 
   .field {

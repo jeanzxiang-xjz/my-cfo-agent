@@ -245,12 +245,20 @@ AUTH_PAGE = """<!doctype html>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="theme-color" content="#0a0e0d" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Jeanz CFO" />
     <meta name="robots" content="noindex, nofollow" />
     <title>Jeanz CFO · {title}</title>
-    <link
-      rel="icon"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%230f1413'/%3E%3Cpath d='M21.5 11.2a6.6 6.6 0 1 0 0 9.6' fill='none' stroke='%2358cda4' stroke-width='2.4' stroke-linecap='round'/%3E%3Cpath d='M9 22.6h14' stroke='%233a4844' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E"
-    />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="apple-touch-icon" sizes="167x167" href="/apple-touch-icon-167x167.png" />
+    <link rel="apple-touch-icon" sizes="152x152" href="/apple-touch-icon-152x152.png" />
+    <link rel="apple-touch-icon" sizes="120x120" href="/apple-touch-icon-120x120.png" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
+    <link rel="shortcut icon" href="/favicon.ico" />
     <style>
       /* 与 web_app/styles.css 使用同一套墨绿中性色 + 玉色强调色 */
       :root {
@@ -276,7 +284,7 @@ AUTH_PAGE = """<!doctype html>
         min-height: 100dvh;
         display: grid;
         place-items: center;
-        padding: 24px;
+        padding: max(24px, env(safe-area-inset-top)) 24px max(24px, env(safe-area-inset-bottom));
         background:
           radial-gradient(120% 80% at 88% -10%, rgba(46, 158, 123, 0.1), transparent 58%),
           linear-gradient(180deg, var(--ink-1), var(--ink-0));
@@ -552,6 +560,39 @@ def parse_cookies(header: str | None) -> dict[str, str]:
 
 def safe_error_message(prefix: str, exc: Exception) -> str:
     return f"{prefix}：{type(exc).__name__}。请检查本机服务日志或配置后重试。"
+
+
+# 站点品牌图标与 PWA 清单：不含任何用户数据；iOS「添加到主屏幕」和登录页拉取图标时
+# 可能不带会话 Cookie，必须在登录拦截之前公开返回，避免被 401/303 拦截而回退成网页截图。
+PUBLIC_BRAND_FILES: dict[str, tuple[str, str, str]] = {
+    "/apple-touch-icon.png": ("apple-touch-icon.png", "image/png", "public, max-age=86400"),
+    "/apple-touch-icon-precomposed.png": ("apple-touch-icon.png", "image/png", "public, max-age=86400"),
+    "/apple-touch-icon-180x180.png": ("apple-touch-icon.png", "image/png", "public, max-age=86400"),
+    "/apple-touch-icon-180x180-precomposed.png": ("apple-touch-icon.png", "image/png", "public, max-age=86400"),
+    "/apple-touch-icon-167x167.png": ("apple-touch-icon-167x167.png", "image/png", "public, max-age=86400"),
+    "/apple-touch-icon-167x167-precomposed.png": ("apple-touch-icon-167x167.png", "image/png", "public, max-age=86400"),
+    "/apple-touch-icon-152x152.png": ("apple-touch-icon-152x152.png", "image/png", "public, max-age=86400"),
+    "/apple-touch-icon-152x152-precomposed.png": ("apple-touch-icon-152x152.png", "image/png", "public, max-age=86400"),
+    "/apple-touch-icon-120x120.png": ("apple-touch-icon-120x120.png", "image/png", "public, max-age=86400"),
+    "/apple-touch-icon-120x120-precomposed.png": ("apple-touch-icon-120x120.png", "image/png", "public, max-age=86400"),
+    "/icon-192.png": ("icon-192.png", "image/png", "public, max-age=86400"),
+    "/icon-512.png": ("icon-512.png", "image/png", "public, max-age=86400"),
+    "/favicon-32x32.png": ("favicon-32x32.png", "image/png", "public, max-age=86400"),
+    "/favicon.ico": ("favicon.ico", "image/x-icon", "public, max-age=86400"),
+    "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json; charset=utf-8", "public, max-age=3600"),
+}
+
+
+def resolve_public_brand_file(path: str) -> tuple[Path, str, str] | None:
+    spec = PUBLIC_BRAND_FILES.get(path)
+    if spec is None:
+        return None
+    filename, content_type, cache_control = spec
+    for base_dir in (FRONTEND_DIR, WEB_DIR / "public"):
+        candidate = base_dir / filename
+        if candidate.is_file():
+            return candidate, content_type, cache_control
+    return None
 
 
 def is_public_static_path(path: str) -> bool:
@@ -1939,13 +1980,6 @@ def update_transaction_fields(transaction_uid: str, fields: dict) -> dict:
     if unknown:
         return {"ok": False, "code": "unknown_field", "answer": f"不支持修改这些字段：{'、'.join(sorted(unknown))}。"}
 
-    cleaned: dict[str, object] = {}
-    try:
-        for name, raw in fields.items():
-            cleaned[name] = EDITABLE_FIELDS[name](raw)
-    except FieldError as exc:
-        return {"ok": False, "code": "invalid_field", "answer": str(exc)}
-
     conn = sqlite3.connect(ledger_db())
     conn.row_factory = sqlite3.Row
     try:
@@ -1956,6 +1990,21 @@ def update_transaction_fields(transaction_uid: str, fields: dict) -> dict:
         if row is None:
             return {"ok": False, "code": "not_found", "answer": "找不到这笔交易。"}
         capture_hash = row["raw_capture_hash"]
+
+        # 表单提交时会带上全部字段；历史 OCR 脏数据若本来就超过长度上限（比如窜行的支付方式），
+        # 用户这次根本没改它时不应拦住对分类/金额等其它字段的订正。
+        untouched_text_fields = {"payment_method", "thing", "merchant"}
+        cleaned: dict[str, object] = {}
+        try:
+            for name, raw in fields.items():
+                if name in untouched_text_fields:
+                    normalized_raw = " ".join(str(raw or "").split()) or None
+                    if _same_field(normalized_raw, row[name]):
+                        cleaned[name] = row[name]
+                        continue
+                cleaned[name] = EDITABLE_FIELDS[name](raw)
+        except FieldError as exc:
+            return {"ok": False, "code": "invalid_field", "answer": str(exc)}
 
         # 只记录真正被改动的字段。表单每次都会把 8 个字段整份提交，
         # 全部当成「人工校正」会让「已校正」标记失去意义。
@@ -2324,6 +2373,9 @@ class CFORequestHandler(SimpleHTTPRequestHandler):
     def do_GET(self) -> None:
         self.dispatch_with_ledger(self.route_GET)
 
+    def do_HEAD(self) -> None:
+        self.dispatch_with_ledger(self.route_HEAD)
+
     def do_POST(self) -> None:
         self.dispatch_with_ledger(self.route_POST)
 
@@ -2340,6 +2392,8 @@ class CFORequestHandler(SimpleHTTPRequestHandler):
         path = urlparse(self.path).path
         if path.startswith("/assets/"):
             self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+        elif path in PUBLIC_BRAND_FILES:
+            self.send_header("Cache-Control", PUBLIC_BRAND_FILES[path][2])
         else:
             self.send_header("Cache-Control", "no-store")
         super().end_headers()
@@ -2651,11 +2705,56 @@ class CFORequestHandler(SimpleHTTPRequestHandler):
             return False
         return True
 
+    def send_public_brand_file(self, path: str, *, head_only: bool = False) -> bool:
+        resolved = resolve_public_brand_file(path)
+        if resolved is None:
+            return False
+        file_path, content_type, _cache_control = resolved
+        content = file_path.read_bytes()
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(content)))
+        self.end_headers()
+        if not head_only:
+            self.wfile.write(content)
+        return True
+
+    def route_HEAD(self) -> None:
+        path = urlparse(self.path).path
+        if path == "/health":
+            body = json.dumps({"ok": True}, ensure_ascii=False).encode("utf-8")
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            return
+
+        if self.send_public_brand_file(path, head_only=True):
+            return
+
+        if not self.is_authenticated():
+            if path == "/" or path.endswith(".html"):
+                self.redirect("/login" if ACCOUNTS.needs_invite() else "/register")
+            else:
+                self.send_response(HTTPStatus.UNAUTHORIZED)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            return
+
+        if not is_public_static_path(path):
+            self.send_error(HTTPStatus.NOT_FOUND)
+            return
+
+        super().do_HEAD()
+
     def route_GET(self) -> None:
         parsed_url = urlparse(self.path)
         path = parsed_url.path
         if path == "/health":
             self.send_json({"ok": True})
+            return
+
+        if self.send_public_brand_file(path):
             return
 
         if path in {"/login", "/register"}:
