@@ -1,4 +1,4 @@
-"""「试试问」内置问题库的静态契约。
+"""「猜你想问」内置问题库的静态契约。
 
 问题库住在 legacy-controller.js 里（前端零依赖、零 token），而仓库没有 JS
 测试框架。这里把那张模板表当数据读出来做结构检查——覆盖不到渲染逻辑，
@@ -20,7 +20,8 @@ SERVER = ROOT / "web_app" / "server.py"
 APP_JSX = ROOT / "web_app" / "src" / "App.jsx"
 
 PICK_COUNT = 3
-ALLOWED_FAMILIES = {"amount", "category", "merchant", "rhythm", "frequency", "discretionary", "compare"}
+# 预测 / 假设 / 悄悄变化 / 画像与复盘：只收看板上给不了答案的问题
+ALLOWED_FAMILIES = {"forecast", "whatif", "creep", "review"}
 
 
 def load_library() -> list[dict]:
@@ -32,13 +33,13 @@ def load_library() -> list[dict]:
     entries = []
     for chunk in block.split("\n  {\n")[1:]:
         entry = {}
-        for field in ("id", "family", "hook"):
+        for field in ("id", "family", "hook", "scope"):
             found = re.search(rf'{field}: "([^"]*)"', chunk)
             if found:
                 entry[field] = found.group(1)
         label = re.search(r'label: "([^"]*)"', chunk)
         entry["label"] = label.group(1) if label else None  # 动态 label 是个函数
-        question = re.search(r"question: \(ctx\) => `([^`]*)`", chunk)
+        question = re.search(r"question: \((?:ctx)?\) => `([^`]*)`", chunk)
         entry["question"] = question.group(1) if question else ""
         entries.append(entry)
     return entries
@@ -91,11 +92,29 @@ class PromptLibraryTests(unittest.TestCase):
                 self.assertTrue(text.rstrip().endswith("？"), "问题要以问号收尾")
 
     def test_questions_carry_the_selected_scope(self) -> None:
-        # 每条都必须带 ctx.when：时间范围和顶栏一致，服务端预注入的权威汇总
-        # 才吃得上，Agent 也就不必靠多轮工具去猜问的是哪一段。
+        # 跟随顶栏的问题必须带时段（ctx.when / ctx.span）：时间范围和顶栏一致，
+        # 服务端预注入的权威汇总才吃得上，Agent 也就不必靠多轮工具去猜问的是哪一段。
+        # 自带时间窗的 free 问题反过来不能带——它们按「全部」发，再插一个「本周」就自相矛盾。
         for item in self.library:
             with self.subTest(id=item["id"]):
-                self.assertIn("${ctx.when}", item["question"])
+                text = item["question"]
+                carries_period = "${ctx.when}" in text or "${ctx.span}" in text
+                if item.get("scope") == "free":
+                    self.assertFalse(carries_period)
+                else:
+                    self.assertIsNone(item.get("scope"), "scope 只有缺省（跟随顶栏）和 free 两种")
+                    self.assertTrue(carries_period)
+
+    def test_every_family_has_enough_members(self) -> None:
+        # 每类至少三条，「换一批」才换得出新东西
+        for family in ALLOWED_FAMILIES:
+            with self.subTest(family=family):
+                self.assertGreaterEqual(sum(1 for item in self.library if item["family"] == family), 3)
+
+    def test_free_questions_are_sent_unscoped(self) -> None:
+        # free 问题渲染成胶囊时要打上 questionScope=free，点击时才会按「全部」发
+        source = CONTROLLER.read_text(encoding="utf-8")
+        self.assertIn('if (item.scope === "free") button.dataset.questionScope = "free";', source)
 
 
 class PromptRailContractTests(unittest.TestCase):

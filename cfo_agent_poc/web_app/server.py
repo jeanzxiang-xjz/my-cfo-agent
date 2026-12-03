@@ -157,7 +157,7 @@ TOOL_DEFINITIONS = [
             "name": "query_spending_summary",
             "description": (
                 "按时间区间查询支出汇总统计。支持按分类、消费时段、日、周、月聚合。"
-                "用于回答花了多少、哪个分类最多、对比两个时段等问题。"
+                "用于回答花了多少、哪个分类最多、对比两个时段、哪些商户反复出现等问题。"
                 "可多次调用以对比不同时段（如本月 vs 上月）。"
             ),
             "parameters": {
@@ -173,8 +173,11 @@ TOOL_DEFINITIONS = [
                     },
                     "group_by": {
                         "type": "string",
-                        "enum": ["category", "time_slot", "day", "week", "month"],
-                        "description": "聚合维度。不传只返回总计；category 按分类拆分；time_slot 按早餐前/白天/晚间/深夜拆分；day/week/month 按日期拆分。",
+                        "enum": ["category", "merchant", "time_slot", "day", "week", "month"],
+                        "description": (
+                            "聚合维度。不传只返回总计；category 按分类拆分；merchant 按商户拆分（按金额取前 40 家，"
+                            "含笔数，可用来找反复出现的开销）；time_slot 按早餐前/白天/晚间/深夜拆分；day/week/month 按日期拆分。"
+                        ),
                     },
                 },
                 "required": ["start_date", "end_date"],
@@ -1379,6 +1382,10 @@ def _tool_query_spending_summary(args: dict) -> dict:
         if group_by == "category":
             group_expr = "category"
             select_col = "category"
+        elif group_by == "merchant":
+            # 商户缺失时退回商品名，和前端 merchantKey 同一口径
+            group_expr = "COALESCE(NULLIF(TRIM(merchant), ''), NULLIF(TRIM(product), ''), '未知商户')"
+            select_col = group_expr
         elif group_by == "time_slot":
             time_slot_expr = (
                 "CASE "
@@ -1413,7 +1420,9 @@ def _tool_query_spending_summary(args: dict) -> dict:
             f"SUM(CASE WHEN direction='outflow' THEN amount ELSE 0 END) as out, "
             f"SUM(CASE WHEN direction='inflow' THEN amount ELSE 0 END) as infl, "
             f"MAX(CASE WHEN direction='outflow' THEN amount ELSE NULL END) as max_out "
-            f"FROM transactions WHERE {base_where} GROUP BY {group_expr} ORDER BY out DESC",
+            f"FROM transactions WHERE {base_where} GROUP BY {group_expr} ORDER BY out DESC"
+            # 商户可能有几百家，只给模型金额最大的一截，免得把上下文撑爆
+            + (" LIMIT 40" if group_by == "merchant" else ""),
             params,
         ).fetchall()
         conn.close()

@@ -222,6 +222,8 @@ let state = {
   profileReportScrollFrame: null,
   // 「试试问」当前抽中的模板 id。文案不存这里：切时段时要用新作用域现场重算。
   promptPicks: [],
+  // 这批是在哪个时段下抽的：切了时段才允许插队问题顶掉原来的
+  promptPicksScope: null,
   // 快捷提问的三档：guess=猜你想问 / preset=常用 / mine=我的。
   // promptTab 是用户选的那一档（会记住），promptTabActive 是这次渲染真正显示的那一档
   // ——两者只在「选的那档暂时抽不出东西」时不一致。
@@ -861,140 +863,203 @@ function updateQuickPrompts(period = state.period) {
 }
 
 
-/* ------------------------------ 「试试问」问题库 ------------------------------ */
+/* ------------------------------ 「猜你想问」问题库 ------------------------------ */
 
 /*
- * 这些问题以前由模型按账本现生成：每次账本一动（同步一封邮件、后台补一次分类、
- * 改个分类名）指纹就变，就得重算一轮，成本持续而收益有限。现在改成本地模板库：
- * 零 token、零后端，问题用当前作用域的数据填空，说的时间也和顶栏严格一致。
+ * 旧版问的是「花了多少、最大一笔、哪类最多」——这些答案看板上本来就有，点开没有惊喜，
+ * 使用率很低。现在只收四类看板给不了答案的问题：
+ *   forecast 预测型：照这个节奏，周期末会停在哪、每天还能花多少；
+ *   whatif   假设型：换一种花法，一年能差出多少；
+ *   creep    悄悄变化型：自己最难察觉的慢变化，要拿最近和过去比；
+ *   review   画像与复盘型：给这段日子下个判断、挑出值与不值。
+ * 仍是本地模板库：零 token、零后端，用当前账本数据决定「这条现在该不该出现」。
  *
- * 时间对齐不只是措辞问题。get_orientation_context 会把选中时段的权威汇总预注入
- * 对话上下文，系统提示词要求这类问题直接引用、不要调工具；问的时段和顶栏一致，
- * 才吃得到这条捷径，不然 Agent 只能一轮轮查，容易撞上工具轮次上限。
+ * 两种作用域（scope）：
+ * - period：问的就是顶栏选中的那段，必须带 ctx.when / ctx.span，服务端预注入的
+ *   当期权威汇总才对得上，Agent 不必一轮轮查工具；
+ * - free：问题自己说清楚了时间窗（「最近一个月」「下个月」），不跟顶栏走——
+ *   发出去按「全部」注入整本账，气泡也不贴时段标签。
+ *
+ * 时机（needs / urgent）：
+ * - needs 决定能不能出现：样本不够、时段不对就不出，宁缺毋滥。预测只在周/月进行中出现，
+ *   悄悄变化要攒够两个月以上的账，复盘要有足够的笔数；
+ * - urgent 决定要不要插队：预算节奏告急、月末该复盘、该看下个月了，这类问题优先上，
+ *   切换时段时也会顶掉同类的普通问题。
  */
 
 const PROMPT_PICK_COUNT = 3;
 
-// 写法沿用旧提示词里验证过的三条：第一人称（要被直接填进输入框）、
-// 问题里不出现金额笔数占比（数字是答案的活，写进问题就没必要点了）、
-// 只描述行为不评判人（不写「是不是太多了」）。
+// 写法沿用验证过的三条：第一人称（要被直接填进输入框）、问题里不出现金额笔数占比
+// （数字是答案的活）、只描述行为不评判人。假设型的「两次」「一成」是前提不是答案，用汉字写。
 const PROMPT_LIBRARY = [
+  /* ---- 预测型 ---- */
   {
-    id: "largest_spend",
-    family: "amount",
-    label: "最大一笔",
-    hook: "最贵的那笔，值得看看买了什么",
-    needs: (ctx) => ctx.count >= 1,
-    question: (ctx) => `${ctx.when}最大的一笔花在哪、买了什么？`,
+    id: "landing",
+    family: "forecast",
+    label: (ctx) => (ctx.period === "week" ? "到周日花多少" : "月底会花多少"),
+    hook: "照这个速度走下去，会停在哪",
+    needs: (ctx) => ctx.inProgress && ctx.elapsedDays >= ctx.minElapsed && ctx.remainingDays >= 2 && ctx.count >= 3,
+    // 照这个速度会超、但眼下还没超：这正是最该提前看一眼的时候
+    urgent: (ctx) => ctx.budget > 0 && ctx.spent < ctx.budget && ctx.projected > ctx.budget,
+    question: (ctx) => `按现在的节奏，${ctx.when}到${ctx.periodEnd}会花到多少？`,
   },
   {
-    id: "small_leaks",
-    family: "amount",
-    label: "小钱加起来",
-    hook: "不起眼的小额，攒起来常常吓人",
-    needs: (ctx) => ctx.count >= 8,
-    question: (ctx) => `${ctx.when}那些不起眼的小额支出加起来有多少？`,
+    id: "allowance",
+    family: "forecast",
+    label: "每天还能花多少",
+    hook: "把剩下的预算摊到每一天",
+    needs: (ctx) => ctx.inProgress && ctx.budget > 0 && ctx.spent < ctx.budget && ctx.remainingDays >= 2,
+    // 花钱的进度跑在时间进度前面
+    urgent: (ctx) => ctx.spent / ctx.budget > ctx.elapsedDays / ctx.totalDays,
+    question: (ctx) => `想让${ctx.span}不超预算，接下来每天最多还能花多少？`,
   },
   {
-    id: "top_category",
-    family: "category",
-    label: "钱花哪最多",
-    hook: "先看钱主要流去了哪一类",
-    needs: (ctx) => ctx.categoryCount >= 2,
-    question: (ctx) => `${ctx.when}我花得最多的是哪一类？`,
+    id: "overrun",
+    family: "forecast",
+    label: "超了怎么收",
+    hook: "超了之后，怎么及时止损",
+    needs: (ctx) => ctx.inProgress && ctx.budget > 0 && ctx.spent >= ctx.budget && ctx.remainingDays >= 2,
+    urgent: () => true,
+    question: (ctx) => `${ctx.span}已经超预算了，剩下几天怎么收才不会越超越多？`,
   },
   {
-    id: "named_category",
-    family: "category",
-    // label 就用分类名本身，比「某某类支出」更像一个栏目名
-    label: (ctx) => ctx.topCategory,
-    hook: "看看这一类占了多大分量",
-    needs: (ctx) => Boolean(ctx.topCategory) && ctx.categoryCount >= 2,
-    question: (ctx) => `${ctx.when}我在${ctx.topCategory}上花了多少，占比高吗？`,
+    id: "next_month",
+    family: "forecast",
+    scope: "free",
+    label: "下月会花多少",
+    hook: "月底了，提前看看下个月",
+    needs: (ctx) => ctx.historyDays >= 45 && ctx.recent60Count >= 15 && (ctx.period === "all" || ctx.monthDaysLeft <= 5),
+    urgent: (ctx) => ctx.monthDaysLeft <= 5,
+    question: () => `按最近两个月的节奏，我下个月大概会花多少？`,
+  },
+
+  /* ---- 假设型 ---- */
+  {
+    id: "cut_takeout",
+    family: "whatif",
+    label: "外卖少点两次",
+    hook: "小改变，按年算才看得出分量",
+    needs: (ctx) => ctx.spanDays >= 7 && ctx.takeoutCount >= 4,
+    question: (ctx) => `按${ctx.span}的外卖频率，每周少点两次的话，一年能省多少？`,
   },
   {
-    id: "long_tail",
-    family: "category",
-    label: "剩下的钱呢",
-    hook: "最大那类之外的钱去哪了",
-    needs: (ctx) => ctx.categoryCount >= 3,
-    question: (ctx) => `${ctx.when}除了最大的那一类，剩下的钱都去哪了？`,
+    id: "cut_drinks",
+    family: "whatif",
+    label: "奶茶咖啡减半",
+    hook: "每天一杯，一年就是一笔",
+    needs: (ctx) => ctx.spanDays >= 7 && ctx.drinkCount >= 3,
+    question: (ctx) => `按${ctx.span}的频率，奶茶咖啡减半的话，一年能省多少？`,
   },
   {
-    id: "top_merchant",
-    family: "merchant",
-    label: "最常去的店",
-    hook: "同一家反复出现，值得算算总账",
-    needs: (ctx) => Boolean(ctx.topMerchant),
-    question: (ctx) => `${ctx.when}我在${ctx.topMerchant}一共花了多少、去了几次？`,
+    id: "trim_flex",
+    family: "whatif",
+    // 栏目名就用分类名本身，比「某某类」更像一个具体的动作
+    label: (ctx) => `${ctx.topFlex}少两成`,
+    hook: "从花得最多的地方下手最有效",
+    needs: (ctx) => ctx.spanDays >= 7 && Boolean(ctx.topFlex) && ctx.topFlexShare >= 0.2,
+    question: (ctx) => `${ctx.span}在${ctx.topFlex}上，如果少花两成，一年能多留下多少？`,
   },
   {
-    id: "merchant_spread",
-    family: "merchant",
-    label: "常去哪几家",
-    hook: "消费是集中在几家，还是很散",
-    needs: (ctx) => ctx.merchantCount >= 3,
-    question: (ctx) => `${ctx.when}我最常去的是哪几家？`,
+    id: "trim_ten",
+    family: "whatif",
+    scope: "free",
+    label: "每月少花一成",
+    hook: "省钱要挑不疼的地方",
+    needs: (ctx) => ctx.historyDays >= 30 && ctx.flexCategoryCount >= 3,
+    question: () => `如果每月要少花一成，从哪几类下手最不痛？`,
+  },
+
+  /* ---- 悄悄变化型：全部拿「最近一个月」和「之前两个月」比，所以不跟顶栏 ---- */
+  {
+    id: "creeping_category",
+    family: "creep",
+    scope: "free",
+    label: "哪类在悄悄变多",
+    hook: "慢慢变多的，最难察觉",
+    needs: (ctx) => ctx.hasHistory && ctx.categoryCountAll >= 3,
+    question: () => `和之前比，最近一个月哪类消费在不知不觉变多了？`,
   },
   {
-    id: "late_night",
-    family: "rhythm",
-    label: "深夜下单",
-    hook: "深夜下的单，和白天不是一回事",
-    needs: (ctx) => ctx.lateNightCount >= 1,
-    question: (ctx) => `${ctx.when}我有多少笔是深夜下的单？`,
+    id: "takeout_ticket",
+    family: "creep",
+    scope: "free",
+    label: "外卖变贵了吗",
+    hook: "一单贵几块，一年下来不少",
+    needs: (ctx) => ctx.hasHistory && ctx.recentTakeout >= 3 && ctx.priorTakeout >= 3,
+    question: () => `和前两个月比，我最近一个月点外卖的单价涨了吗？`,
   },
   {
-    id: "peak_day",
-    family: "rhythm",
-    label: "哪天花最多",
-    hook: "花得最凶的那天，通常有故事",
-    needs: (ctx) => ctx.activeDays >= 3,
-    question: (ctx) => `${ctx.when}哪一天花得最多，那天都买了什么？`,
+    id: "new_regulars",
+    family: "creep",
+    scope: "free",
+    label: "新冒出的开销",
+    hook: "新冒出来的习惯，常常是订阅",
+    needs: (ctx) => ctx.hasHistory && ctx.recentCount >= 10,
+    question: () => `最近一个月，多了哪些以前没有、反复出现的开销？`,
   },
   {
-    id: "weekend_effect",
-    family: "rhythm",
-    label: "周末花更多",
-    hook: "周末和工作日的花法常常两样",
-    needs: (ctx) => ctx.spanDays >= 7 && ctx.activeDays >= 3,
-    question: (ctx) => `${ctx.when}我周末花得比工作日多吗？`,
+    id: "pace_shift",
+    family: "creep",
+    scope: "free",
+    label: "花钱变密了吗",
+    hook: "笔数变密，往往先于金额变大",
+    needs: (ctx) => ctx.hasHistory,
+    question: () => `和之前比，我最近一个月买东西的频率变密了吗？`,
+  },
+
+  /* ---- 画像与复盘型 ---- */
+  {
+    id: "persona",
+    family: "review",
+    label: "我是哪种消费者",
+    hook: "让账本替你画一张像",
+    needs: (ctx) => ctx.period !== "today" && ctx.count >= 15 && ctx.activeDays >= 7,
+    urgent: (ctx) => ctx.closing,
+    question: (ctx) => `用三句话说说，${ctx.span}的我是个什么样的消费者？`,
   },
   {
-    id: "recurring",
-    family: "frequency",
-    label: "订阅扣费",
-    hook: "反复出现的支出，可能是订阅",
-    needs: (ctx) => ctx.count >= 10,
-    question: (ctx) => `${ctx.when}有没有反复出现、可能是订阅的支出？`,
+    id: "period_title",
+    family: "review",
+    label: "起个标题",
+    hook: "用一句话记住这段日子",
+    needs: (ctx) => ctx.period !== "today" && ctx.count >= 8 && ctx.activeDays >= 3,
+    urgent: (ctx) => ctx.closing,
+    question: (ctx) => `如果给${ctx.span}的消费起个标题，会是什么？`,
   },
   {
-    id: "pace",
-    family: "frequency",
-    label: "一天几笔",
-    hook: "看的是频率，不是单笔金额",
-    needs: (ctx) => ctx.activeDays >= 5,
-    question: (ctx) => `${ctx.when}我平均一天消费几笔？`,
+    id: "worst_buy",
+    family: "review",
+    label: "最可以不花的",
+    hook: "复盘不是后悔，是下次更准",
+    needs: (ctx) => ctx.count >= 3,
+    question: (ctx) => `回头看，${ctx.span}哪几笔最可以不花？`,
   },
   {
-    id: "discretionary",
-    family: "discretionary",
-    label: "哪些能省",
-    hook: "分清必需和可选，才知道能省哪儿",
-    needs: (ctx) => ctx.count >= 5,
-    question: (ctx) => `${ctx.when}哪些是可买可不买的，能省下多少？`,
+    id: "best_buy",
+    family: "review",
+    label: "花得最值的",
+    hook: "也看看钱花得值的地方",
+    needs: (ctx) => ctx.count >= 3,
+    question: (ctx) => `${ctx.span}哪笔钱花得最值？`,
   },
   {
-    id: "vs_previous",
-    family: "compare",
-    label: "比之前多吗",
-    hook: "和前面同样长的一段比一比",
-    needs: (ctx) => ctx.hasPrevious,
-    question: (ctx) => `${ctx.when}和前面同样长的一段时间比，我是花多了还是少了？`,
+    id: "one_advice",
+    family: "review",
+    label: "只给一条建议",
+    hook: "千头万绪，先做最要紧的一件",
+    needs: (ctx) => ctx.count >= 3,
+    question: (ctx) => `看完${ctx.span}的账，如果只给我一条建议，会是什么？`,
   },
 ];
 
-/** 模板里的时间状语。沿用 customQuickPrompts 那套读法，两处文案口径一致。 */
+// 房租水电、保险还款、转账这类压不下来的开销，不拿来当「少花两成」的对象。
+const FIXED_CATEGORY_IDS = new Set([
+  "property", "utilities", "insurance", "credit_repayment", "investment", "personal_transfer",
+  "red_packet", "social_gifts", "charity", "telecom", "healthcare", "education",
+  "transport", "parking", "car_charging", "income", "refund", "uncategorized",
+]);
+
+/** 模板里的时间状语（带主语）。「我的常问」的跟随时段也用它，两处口径一致。 */
 function promptWhen(period = state.period) {
   if (period === "custom" && state.customRange) return `${customRangeLabel(state.customRange)} `;
   if (period === "today") return "我今天";
@@ -1003,48 +1068,94 @@ function promptWhen(period = state.period) {
   return "这份账本里，我";
 }
 
+/** 不带主语的时段名词，能放进句子中间：「按这个月的外卖频率」「这周哪笔钱花得最值」。 */
+function promptSpan(period = state.period) {
+  if (period === "custom" && state.customRange) return customRangeLabel(state.customRange);
+  if (period === "today") return "今天";
+  if (period === "week") return "这周";
+  if (period === "month") return "这个月";
+  return "记账以来";
+}
+
+function countCategory(transactions, id) {
+  return transactions.reduce((n, tx) => n + (tx.category === id ? 1 : 0), 0);
+}
+
 /*
- * 填空数据必须和问题说的时间来自同一个作用域，否则会问出「我本周在楼下面馆
- * 花了多少」——而那家店这周一笔都没有。这正是要消除的那种噪音。
+ * 填空数据必须和问题说的时间来自同一个作用域；free 类问题的门槛则看整本账的历史。
+ * 两组数据分开算，免得「今天没消费」把「最近一个月哪类在变多」也一起拦掉。
  */
 function promptContext(period = state.period) {
   const selected = scopedTransactions(period);
-  const categories = Object.entries(groupByCategory(selected)).sort((a, b) => b[1].amount - a[1].amount);
+  const categories = groupByCategory(selected);
+  const spent = Math.max(sum(selected), 0);
+  const flexEntries = Object.entries(categories)
+    .filter(([id]) => !FIXED_CATEGORY_IDS.has(id))
+    .sort((a, b) => b[1].amount - a[1].amount);
+  const scopedTotal = Object.values(categories).reduce((total, item) => total + item.amount, 0);
 
-  const merchants = new Map();
-  let lateNightCount = 0;
-  selected.forEach((tx) => {
-    const key = merchantKey(tx);
-    if (key) merchants.set(key, (merchants.get(key) || 0) + 1);
+  // 周 / 月还没过完，才谈得上「照这个节奏到期末」。
+  const inProgress = period === "week" || period === "month";
+  const elapsedDays = elapsedDaysInPeriod(period);
+  const totalDays = periodTotalDays(period);
+  const remainingDays = inProgress ? Math.max(totalDays - elapsedDays, 0) : 0;
+  const budgetKey = budgetKeyForPeriod(period);
+  const budget = inProgress && budgetKey ? Number(state.budgets?.[budgetKey]) || 0 : 0;
+
+  // 整本账的历史：最近一个月对比之前两个月，用于悄悄变化和下月预测。
+  const anchor = getAnchorDate();
+  const dayEnd = addDays(startOfDay(anchor), 1);
+  const recentStart = addDays(dayEnd, -30);
+  const priorStart = addDays(dayEnd, -90);
+  const recent = transactionsBetween(recentStart, dayEnd);
+  const prior = transactionsBetween(priorStart, recentStart);
+  const all = analysisTransactions().filter((tx) => {
     const paidAt = parseDate(tx.paid_at);
-    if (Number.isNaN(paidAt.getTime())) return;
-    const hour = paidAt.getHours();
-    if (hour >= 22 || hour < 5) lateNightCount += 1;
+    return !Number.isNaN(paidAt.getTime()) && paidAt <= anchor;
   });
-  const [topMerchant] = [...merchants.entries()].sort((a, b) => b[1] - a[1]).find(([, n]) => n >= 2) || [];
-
-  // 「比上一段」得先确认前面那段真有数据可比，否则问出来只能得到一句「没有记录」。
-  let hasPrevious = false;
-  if (selected.length) {
-    const bounds = period === "custom" ? customBounds() : null;
-    const start = bounds ? bounds.start : startOfDay(Object.values(groupByDay(selected))
-      .map((item) => item.date)
-      .sort((a, b) => a - b)[0]);
-    const days = Math.max(1, elapsedDaysInPeriod(period));
-    hasPrevious = transactionsBetween(addDays(start, -days), start).length > 0;
-  }
+  const earliest = all.reduce((min, tx) => {
+    const paidAt = parseDate(tx.paid_at);
+    return !min || paidAt < min ? paidAt : min;
+  }, null);
+  const historyDays = earliest ? Math.round((dayEnd - startOfDay(earliest)) / 86400000) : 0;
+  const allCategories = Object.keys(groupByCategory(all));
+  const monthEnd = new Date(anchor.getFullYear(), anchor.getMonth() + 1, 0).getDate();
+  const monthDaysLeft = monthEnd - anchor.getDate();
 
   return {
+    period,
     when: promptWhen(period),
+    span: promptSpan(period),
+    periodEnd: period === "week" ? "周日" : "月底",
     count: selected.length,
-    categoryCount: categories.length,
-    topCategory: categories.length ? categoryLabel(categories[0][0]) : "",
-    merchantCount: merchants.size,
-    topMerchant: topMerchant || "",
-    lateNightCount,
     activeDays: Object.keys(groupByDay(selected)).length,
-    spanDays: periodTotalDays(period),
-    hasPrevious,
+    spanDays: period === "today" ? 1 : elapsedDays,
+    takeoutCount: countCategory(selected, "food_delivery"),
+    drinkCount: countCategory(selected, "coffee_tea"),
+    topFlex: flexEntries.length ? categoryLabel(flexEntries[0][0]) : "",
+    topFlexShare: flexEntries.length && scopedTotal > 0 ? flexEntries[0][1].amount / scopedTotal : 0,
+
+    inProgress,
+    elapsedDays,
+    totalDays,
+    remainingDays,
+    // 刚开头几天的日均太飘，外推出来的数没有参考价值
+    minElapsed: period === "week" ? 3 : 5,
+    spent,
+    budget,
+    projected: elapsedDays > 0 ? (spent / elapsedDays) * totalDays : 0,
+    // 周期快结束了：该复盘的时候
+    closing: (period === "month" && remainingDays <= 3) || (period === "week" && remainingDays <= 1),
+
+    historyDays,
+    hasHistory: historyDays >= 60 && recent.length >= 5 && prior.length >= 8,
+    recentCount: recent.length,
+    recent60Count: transactionsBetween(addDays(dayEnd, -60), dayEnd).length,
+    recentTakeout: countCategory(recent, "food_delivery"),
+    priorTakeout: countCategory(prior, "food_delivery"),
+    categoryCountAll: allCategories.length,
+    flexCategoryCount: allCategories.filter((id) => !FIXED_CATEGORY_IDS.has(id)).length,
+    monthDaysLeft,
   };
 }
 
@@ -1052,24 +1163,62 @@ function eligiblePrompts(ctx) {
   return PROMPT_LIBRARY.filter((item) => item.needs(ctx));
 }
 
-/** 随机抽一批，同一批里 family 不重复——两枚都在问分类，等于只问了一个问题。 */
-function rollPrompts({ exclude = [] } = {}) {
-  const ctx = promptContext();
-  const pool = eligiblePrompts(ctx);
-  // 先排除上一批，池子不够时再把它们放回来，保证「换一批」不会把整组换空。
-  const fresh = pool.filter((item) => !exclude.includes(item.id));
-  const picks = [];
-  const families = new Set();
-  [fresh, pool].forEach((source) => {
-    shuffled(source).forEach((item) => {
+function isUrgentPrompt(item, ctx) {
+  return typeof item.urgent === "function" && Boolean(item.urgent(ctx));
+}
+
+/** 打乱后把该插队的排到前面：时机对的问题先上，其余随机。 */
+function urgentFirst(list, ctx) {
+  const items = shuffled(list);
+  return [...items.filter((item) => isUrgentPrompt(item, ctx)), ...items.filter((item) => !isUrgentPrompt(item, ctx))];
+}
+
+/** 往 picks 里补到满，同一批里 family 不重复——两枚都在问预测，等于只问了一个问题。 */
+function fillPrompts(picks, sources, ctx) {
+  const families = new Set(picks.map((item) => item.family));
+  sources.forEach((source) => {
+    urgentFirst(source, ctx).forEach((item) => {
       if (picks.length >= PROMPT_PICK_COUNT) return;
       if (families.has(item.family) || picks.some((p) => p.id === item.id)) return;
       picks.push(item);
       families.add(item.family);
     });
   });
+  return picks;
+}
+
+/** 随机抽一批。「换一批」时先排除上一批，池子不够再放回来，保证不会把整组换空。 */
+function rollPrompts({ exclude = [] } = {}) {
+  const ctx = promptContext();
+  const pool = eligiblePrompts(ctx);
+  const fresh = pool.filter((item) => !exclude.includes(item.id));
+  const picks = fillPrompts([], [fresh, pool], ctx);
   state.promptPicks = picks.map((item) => item.id);
+  state.promptPicksScope = promptScopeSignature();
   return state.promptPicks;
+}
+
+/*
+ * 切了时段，原来那批里还成立的照旧保留（整组乱跳会让人以为点错了），
+ * 但新时段里有该插队的问题（比如切到本月发现预算告急），就顶掉同一类、或末尾一枚普通的。
+ */
+function promoteUrgentPrompts(kept, ctx) {
+  const missing = urgentFirst(eligiblePrompts(ctx), ctx)
+    .filter((item) => isUrgentPrompt(item, ctx) && !kept.some((k) => k.id === item.id));
+  missing.forEach((item) => {
+    const sameFamily = kept.findIndex((k) => k.family === item.family);
+    if (sameFamily >= 0) {
+      if (!isUrgentPrompt(kept[sameFamily], ctx)) kept[sameFamily] = item;
+      return;
+    }
+    if (kept.length < PROMPT_PICK_COUNT) {
+      kept.push(item);
+      return;
+    }
+    const plain = kept.map((k) => isUrgentPrompt(k, ctx)).lastIndexOf(false);
+    if (plain >= 0) kept[plain] = item;
+  });
+  return kept;
 }
 
 function shuffled(list) {
@@ -1110,20 +1259,17 @@ function renderGuessPrompts() {
   if (!list) return 0;
 
   const ctx = promptContext();
-  // 切时段后某条可能失效（比如这周没有商户可填），只补掉失效的那条，
+  // 切时段后某条可能失效（比如切到今天，「月底会花多少」就不成立了），只补掉失效的那条，
   // 其余保持不动——整组跟着时段乱跳会让人以为点错了。
-  const kept = state.promptPicks
+  let kept = state.promptPicks
     .map((id) => PROMPT_LIBRARY.find((item) => item.id === id))
     .filter((item) => item && item.needs(ctx));
-  if (kept.length < PROMPT_PICK_COUNT) {
-    const families = new Set(kept.map((item) => item.family));
-    shuffled(eligiblePrompts(ctx)).forEach((item) => {
-      if (kept.length >= PROMPT_PICK_COUNT) return;
-      if (families.has(item.family) || kept.some((p) => p.id === item.id)) return;
-      kept.push(item);
-      families.add(item.family);
-    });
+  const scope = promptScopeSignature();
+  if (state.promptPicksScope !== scope) {
+    kept = promoteUrgentPrompts(kept, ctx);
+    state.promptPicksScope = scope;
   }
+  fillPrompts(kept, [eligiblePrompts(ctx)], ctx);
   state.promptPicks = kept.map((item) => item.id);
 
   list.replaceChildren();
@@ -1132,8 +1278,11 @@ function renderGuessPrompts() {
     const button = document.createElement("button");
     button.type = "button";
     button.dataset.question = question;
+    // 自带时间窗的问题不吃顶栏时段：按「全部」发，气泡也不贴时段标签。
+    if (item.scope === "free") button.dataset.questionScope = "free";
     button.textContent = typeof item.label === "function" ? item.label(ctx) : item.label;
-    if (item.hook) button.title = item.hook;
+    // 悬停看完整的问题——问题本身才是让人想点的地方，栏目名只是个引子。
+    button.title = item.hook ? `${question}\n${item.hook}` : question;
     // 读屏时念完整的问题，而不是胶囊上那 4-6 个字的栏目名。
     button.setAttribute("aria-label", question);
     // setChatBusy 只会禁用调用当时已存在的节点，这里补上重新渲染的情况。

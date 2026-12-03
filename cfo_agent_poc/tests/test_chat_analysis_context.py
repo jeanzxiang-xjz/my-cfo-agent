@@ -62,6 +62,31 @@ class ChatAnalysisContextTests(unittest.TestCase):
         self.assertEqual(rows["晚间（18-22点）"]["outflow_count"], 1)
         self.assertEqual(rows["深夜（22-24点）"]["outflow_count"], 1)
 
+    def test_merchant_grouping_counts_repeat_merchants(self) -> None:
+        with server.use_ledger(server.Ledger(self.db_path.parent, db_file=self.db_path)):
+            conn = sqlite3.connect(self.db_path)
+            conn.executemany(
+                "insert into transactions values (?, 'success', 'outflow', ?, ?, ?, ?, '')",
+                [
+                    ("2026-08-05T09:00:00", 15.0, "coffee_tea", "咖啡店", ""),
+                    ("2026-08-06T12:00:00", 30.0, "digital_services", "视频会员", ""),
+                ],
+            )
+            conn.commit()
+            conn.close()
+            result = server._tool_query_spending_summary({
+                "start_date": "2026-08-01T00:00:00",
+                "end_date": "2026-09-01T00:00:00",
+                "group_by": "merchant",
+            })
+
+        rows = {row["group"]: row for row in result["rows"]}
+        self.assertEqual(rows["咖啡店"]["outflow_count"], 2)
+        self.assertEqual(rows["咖啡店"]["outflow_cny"], 37.0)
+        # 按金额从高到低排，模型先看到的就是大头
+        self.assertEqual(result["rows"][0]["group"], "炭火烧烤")
+        self.assertEqual(result["total"]["outflow_transaction_count"], 6)
+
     def test_chat_prompt_limits_lifestyle_guidance_to_grounded_analysis(self) -> None:
         with server.use_ledger(server.Ledger(self.db_path.parent, db_file=self.db_path)):
             prompt = server.load_system_prompt()
