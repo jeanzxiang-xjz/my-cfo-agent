@@ -1836,6 +1836,7 @@ function receiptSummary(tx, edited = []) {
   const amount = Number(tx.amount);
   const hasAmount = Number.isFinite(amount) && amount > 0;
   const stamp = toLocalInputValue(tx.paid_at);
+  const [date, clock] = stamp.split("T");
   let figure = refund ? formatMoney(0) : "金额待补";
   if (hasAmount) {
     const digits = formatMoney(amount).replace(/^[¥￥]/, "");
@@ -1847,7 +1848,11 @@ function receiptSummary(tx, edited = []) {
       ${figure}
       ${refund ? '<small>已全额退款</small>' : ""}${correctionMark(marks.has("amount") || marks.has("direction"))}
     </div>
-    <div class="receipt-time">${ph("calendar-dots")}${stamp ? `<time datetime="${stamp}">${stamp.replace("T", " ")}</time>` : "交易时间待补"}${correctionMark(marks.has("paid_at"))}</div>`;
+    <div class="receipt-time">
+      ${ph("calendar-dots")}
+      ${stamp ? `<time datetime="${stamp}"><span>${date}</span> <span>${clock}</span></time>` : "交易时间待补"}
+      ${correctionMark(marks.has("paid_at"))}
+    </div>`;
 }
 
 function receiptRow(label, value, { edited = false, icon = "", action = "" } = {}) {
@@ -1897,7 +1902,10 @@ function evidenceEditControl(field, tx) {
     const list = Object.entries(channels)
       .map(([value, label]) => `<option value="${escapeHtml(value)}"${value === current ? " selected" : ""}>${escapeHtml(label)}</option>`)
       .join("");
-    return `<select id="${id}" name="${field.name}"><option value="">未识别</option>${list}</select>`;
+    return `<div class="receipt-select">
+      <select id="${id}" name="${field.name}"><option value="">未识别</option>${list}</select>
+      ${ph("caret-down")}
+    </div>`;
   }
   const value = evidenceFieldDraftValue(field, tx);
   return `<input id="${id}" name="${field.name}" type="${field.type}" value="${escapeHtml(String(value))}" ${field.attrs || ""} />`;
@@ -1998,8 +2006,7 @@ function parsedFieldsSection(payload, editing) {
         ${receiptRow("支付渠道", tx.payment_app && paymentLabel(tx.payment_app), { edited: edited.has("payment_app") })}
         ${receiptRow("支付方式", tx.payment_method, { edited: edited.has("payment_method") })}
         ${receiptRow("卡片尾号", tx.card_last4 && `•••• ${tx.card_last4}`, { edited: edited.has("card_last4") })}
-      </dl>
-      ${edited.size ? `<p class="evidence-hint">已人工校正 ${edited.size} 个字段，重新解析这张截图时会保留。</p>` : ""}`;
+      </dl>`;
   }
 
   const draftCategory = state.evidenceDraftCategory ?? tx.category ?? "uncategorized";
@@ -3790,7 +3797,7 @@ function evidenceDiagnosticsSection(payload, editing) {
           ${receiptRow("分类可信度", Number(tx.classification_confidence) > 0 ? confidence(tx.classification_confidence) : "未提供")}
           ${receiptRow("交易编号", tx.transaction_uid, { action: tx.transaction_uid ? copy("uid", "复制交易编号") : "" })}
         </dl>
-        ${uniqueWarnings.length ? `<div class="evidence-warning"><strong>解析提醒</strong>${uniqueWarnings.map((warning) => `<div>${escapeHtml(warning)}</div>`).join("")}</div>` : '<p class="evidence-hint">没有待处理的解析提醒。</p>'}
+        ${uniqueWarnings.length ? `<div class="evidence-warning"><strong>解析提醒</strong>${uniqueWarnings.map((warning) => `<div>${escapeHtml(warning)}</div>`).join("")}</div>` : ""}
         <p class="evidence-hint">分类仅使用结构化字段，原始 OCR 文本不会发送给 DeepSeek。</p>
         <details class="receipt-disclosure receipt-ocr">
           <summary><span>OCR 原文</span>${ocrLines ? `<small>${ocrLines} 行</small>` : ""}${ph("caret-down", "receipt-caret")}</summary>
@@ -3800,10 +3807,10 @@ function evidenceDiagnosticsSection(payload, editing) {
     </details>`;
 }
 
-function receiptSource(payload, missing, editing) {
+function receiptSource(payload, { classificationPending, editing }) {
   const tx = payload.transaction;
-  const status = missing.length ? "待订正" : tx.classification_status === "pending" ? "等待分类" : "证据完整";
-  const title = `<span class="receipt-source-title">原始账单</span><small class="receipt-status">${status}</small>`;
+  const status = classificationPending ? '<small class="receipt-status">等待分类</small>' : "";
+  const title = `<span class="receipt-source-title">原始账单</span>${status}`;
   const url = escapeHtml(payload.image_url || "");
   const image = `<img src="${url}" alt="${escapeHtml(tx.merchant || "交易")}的原始账单截图" />`;
   const aside = url ? `<aside class="receipt-source"><div class="receipt-source-head">${title}</div>
@@ -3813,7 +3820,7 @@ function receiptSource(payload, missing, editing) {
     ? `<span data-evidence-ocr-hint${editing ? " hidden" : ""}>，可展开识别依据查看 OCR 原文</span>`
     : "";
   const empty = `<div class="receipt-no-image"${url ? " hidden" : ""}>${ph("receipt")}<div>${title}<p>没有可用截图${ocrHint}。</p></div></div>`;
-  return { aside, entry: entry + empty };
+  return { aside, entry, empty };
 }
 
 function updateReceiptBar() {
@@ -3833,15 +3840,19 @@ function renderEvidence(payload, { editing = false } = {}) {
   state.evidenceEditing = editing;
   const tx = payload.transaction;
   const missing = transactionCorrectionFields(tx);
-  const source = receiptSource(payload, missing, editing);
+  const source = receiptSource(payload, {
+    classificationPending: !missing.length && tx.classification_status === "pending",
+    editing,
+  });
   const content = $("evidenceContent");
   content.classList.toggle("has-receipt", Boolean(source.aside));
   content.innerHTML = `${source.aside}
     <div class="receipt-scroll" data-lenis-prevent>
       <section class="receipt-summary" aria-label="交易摘要">${receiptSummary(tx, payload.edited_fields)}</section>
-      ${missing.length ? `<div class="evidence-correction-note" role="status"><strong>待订正 · 暂未计入消费统计</strong><span>请补全${escapeHtml(missing.map((field) => CORRECTION_FIELD_LABELS[field] || field).join("、"))}。若这不是账单，可以删除这笔记录。</span></div>` : ""}
+      ${missing.length ? `<div class="evidence-correction-note" role="status"><strong>待订正 · 暂未计入消费统计</strong><span>请补全${escapeHtml(missing.map((field) => CORRECTION_FIELD_LABELS[field] || field).join("、"))}。</span></div>` : ""}
+      ${source.entry}
       <section data-parsed-host aria-label="交易字段">${parsedFieldsSection(payload, editing)}</section>
-      ${source.entry}${evidenceDiagnosticsSection(payload, editing)}
+      ${source.empty}${evidenceDiagnosticsSection(payload, editing)}
       <div class="receipt-danger-zone"${editing || payload.editable === false ? " hidden" : ""}>${evidenceDeleteSection(payload)}</div>
     </div>`;
   updateReceiptBar();
@@ -3958,9 +3969,7 @@ async function saveEvidenceEdits(form) {
     $("evidenceDrawer").querySelector("[data-evidence-edit]")?.focus({ preventScroll: true });
 
     await refreshTransactionViews();
-    const saved = (payload.saved_fields || []).length;
-    if (!saved) showToast("已核对这笔交易");
-    else showToast(payload.persisted ? `已校正 ${saved} 个字段，重新解析这张截图时会保留` : `已校正 ${saved} 个字段`);
+    showToast(payload.saved_fields?.length ? "已保存" : "已核对这笔交易");
   } catch (error) {
     fail(recoveryMessage(error, "保存交易改动"));
   } finally {

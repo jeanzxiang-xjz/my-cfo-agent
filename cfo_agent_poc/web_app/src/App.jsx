@@ -582,7 +582,6 @@ function LedgerPanel() {
             </span>
             <h2 id="ledgerTitle">可追溯交易</h2>
           </div>
-          <p>点开一笔交易，查看详情与原始账单。</p>
         </div>
       </header>
 
