@@ -208,6 +208,7 @@ let state = {
   evidenceSaving: false,
   evidenceDeleteConfirm: false,
   evidenceDeleting: false,
+  evidenceOrigin: null,
   returnFocusElement: null,
   chatExpanded: false,
   chatReturnFocusElement: null,
@@ -1824,29 +1825,34 @@ function evidenceSourceLabel(value) {
   return labels[value] || value || "未记录";
 }
 
-/**
- * 只读态的金额格：只用正负号说方向——支出「−¥40.00」符号和数字同色，收入「+¥40.00」的「+」用荧光色。
- * 符号对读屏不够明确，所以符号本身 aria-hidden，旁边留一段只给读屏的「支出/收入」。
- */
-function evidenceAmountField(tx, { edited = false } = {}) {
-  if (isFullyRefunded(tx)) return evidenceField("金额", "¥0.00（已全额退款）", { edited });
-  if (!(Number(tx.amount) > 0)) return evidenceField("金额", null, { edited });
-  const direction = tx.direction === "inflow" ? "inflow" : "outflow";
-  const mark = edited ? `<em class="evidence-edited" title="这个字段被人工校正过">已校正</em>` : "";
-  return `
-    <div class="evidence-field${edited ? " is-edited" : ""}">
-      <span>金额${mark}</span>
-      <strong class="evidence-amount is-${direction}">
-        <span class="visually-hidden">${DIRECTION_LABELS[direction]}</span>
-        <b class="evidence-amount-sign" aria-hidden="true">${direction === "inflow" ? "+" : "−"}</b>${escapeHtml(formatMoney(tx.amount))}
-      </strong>
-    </div>
-  `;
+function correctionMark(edited) {
+  return edited ? '<em class="evidence-edited">已校正</em>' : "";
 }
 
-function evidenceField(label, value, { edited = false } = {}) {
-  const mark = edited ? `<em class="evidence-edited" title="这个字段被人工校正过">已校正</em>` : "";
-  return `<div class="evidence-field${edited ? " is-edited" : ""}"><span>${escapeHtml(label)}${mark}</span><strong>${escapeHtml(value ?? "未识别")}</strong></div>`;
+function receiptSummary(tx, edited = []) {
+  const marks = new Set(edited);
+  const refund = isFullyRefunded(tx) && tx.amount != null && tx.amount !== "";
+  const inflow = tx.direction === "inflow";
+  const amount = Number(tx.amount);
+  const hasAmount = Number.isFinite(amount) && amount > 0;
+  const stamp = toLocalInputValue(tx.paid_at);
+  let figure = refund ? formatMoney(0) : "金额待补";
+  if (hasAmount) {
+    const digits = formatMoney(amount).replace(/^[¥￥]/, "");
+    figure = `<span class="visually-hidden">${inflow ? "收入" : "支出"}</span><span class="receipt-currency"><span aria-hidden="true">${inflow ? "+" : "−"}</span>¥</span>${escapeHtml(digits)}`;
+  }
+  return `
+    <div class="receipt-merchant">${escapeHtml(tx.merchant || tx.product || "未知商户")}${correctionMark(marks.has("merchant"))}</div>
+    <div class="receipt-value${inflow ? " is-inflow" : ""}${!hasAmount && !refund ? " is-missing" : ""}">
+      ${figure}
+      ${refund ? '<small>已全额退款</small>' : ""}${correctionMark(marks.has("amount") || marks.has("direction"))}
+    </div>
+    <div class="receipt-time">${ph("calendar-dots")}${stamp ? `<time datetime="${stamp}">${stamp.replace("T", " ")}</time>` : "交易时间待补"}${correctionMark(marks.has("paid_at"))}</div>`;
+}
+
+function receiptRow(label, value, { edited = false, icon = "", action = "" } = {}) {
+  const missing = value == null || value === "";
+  return `<div class="receipt-row"><dt>${label}</dt><dd${missing ? ' class="is-missing"' : ""}>${icon}<span>${missing ? "未识别" : escapeHtml(value)}</span>${correctionMark(edited)}${action}</dd></div>`;
 }
 
 /* --------------------- 解析字段的人工兜底编辑 --------------------- */
@@ -1886,7 +1892,9 @@ function evidenceEditControl(field, tx) {
   const id = `evidenceEdit_${field.name}`;
   if (field.type === "select") {
     const current = evidenceFieldDraftValue(field, tx);
-    const list = Object.entries(paymentAppNames)
+    const channels = { ...paymentAppNames };
+    if (current && !(current in channels)) channels[current] = current;
+    const list = Object.entries(channels)
       .map(([value, label]) => `<option value="${escapeHtml(value)}"${value === current ? " selected" : ""}>${escapeHtml(label)}</option>`)
       .join("");
     return `<select id="${id}" name="${field.name}"><option value="">未识别</option>${list}</select>`;
@@ -1896,11 +1904,6 @@ function evidenceEditControl(field, tx) {
 }
 
 const DIRECTION_LABELS = { outflow: "支出", inflow: "收入" };
-
-/** 只读态和抽屉副标题里的金额：收入带「+」，和账本里的写法一致。 */
-function signedMoney(tx) {
-  return `${tx.direction === "inflow" ? "+" : ""}${formatMoney(tx.amount)}`;
-}
 
 /**
  * 金额格：左边「支出/收入」分段，右边带符号前缀的金额，共用一个外框，读起来是「方向 + 金额」一个整体。
@@ -1946,9 +1949,9 @@ function categoryPickerTrigger(currentId) {
   const cat = categoryById(currentId);
   const label = cat ? `${cat.display_name}${cat.is_enabled ? "" : "（已停用）"}` : "未分类";
   return `
-    <input type="hidden" id="evidenceEdit_category" name="category" value="${escapeHtml(currentId || "uncategorized")}" />
-    <button type="button" class="category-picker-trigger" data-evidence-category-trigger>
-      <span class="category-picker-trigger-label">${escapeHtml(label)}</span>
+    <input type="hidden" name="category" value="${escapeHtml(currentId || "uncategorized")}" />
+    <button type="button" id="evidenceEdit_category" class="category-picker-trigger" data-evidence-category-trigger>
+      <span style="color:${categoryColor(currentId)}">${categoryIcon(cat?.icon_key)}</span><span class="category-picker-trigger-label">${escapeHtml(label)}</span>
       ${ph("caret-down", "category-picker-trigger-caret")}
     </button>
   `;
@@ -1968,14 +1971,10 @@ function categoryPickerGrid(currentId) {
       return a.display_name.localeCompare(b.display_name, "zh-Hans-CN");
     });
   return `
-    <div class="category-picker-head">
-      <button class="btn btn-quiet btn-sm" type="button" data-evidence-category-back>← 返回</button>
-      <h3>选择分类</h3>
-    </div>
     <div class="category-picker-grid">
       ${items.map((item) => `
         <button type="button" class="category-picker-card${item.id === currentId ? " is-selected" : ""}"
-            data-evidence-category-pick="${escapeHtml(item.id)}"
+            data-evidence-category-pick="${escapeHtml(item.id)}" aria-pressed="${item.id === currentId}"
             style="--category-color:${categoryColor(item.id)}">
           <span class="category-picker-card-icon">${categoryIcon(item.icon_key)}</span>
           <span class="category-picker-card-name">${escapeHtml(item.display_name)}</span>
@@ -1989,26 +1988,18 @@ function categoryPickerGrid(currentId) {
 function parsedFieldsSection(payload, editing) {
   const tx = payload.transaction || {};
   const edited = new Set(payload.edited_fields || []);
-  const canEdit = payload.editable !== false;
-
   if (!editing) {
+    const category = categoryById(tx.category);
+    const icon = `<i class="receipt-category" style="--category-color:${categoryColor(tx.category)}">${categoryIcon(category?.icon_key)}</i>`;
     return `
-      <div class="evidence-section-head">
-        <h3 id="parsedHeading">解析字段</h3>
-        ${canEdit ? `<button class="btn btn-quiet btn-sm" type="button" data-evidence-edit>校正</button>` : ""}
-      </div>
-      <div class="evidence-grid">
-        ${evidenceAmountField(tx, { edited: edited.has("amount") || edited.has("direction") })}
-        ${evidenceField("交易时间", displayDateTime(tx.paid_at), { edited: edited.has("paid_at") })}
-        ${evidenceField("分类", categoryLabel(tx.category), { edited: edited.has("category") })}
-        ${evidenceField("消费内容", tx.thing || tx.product, { edited: edited.has("thing") })}
-        ${evidenceField("商户", tx.merchant, { edited: edited.has("merchant") })}
-        ${evidenceField("支付渠道", paymentLabel(tx.payment_app), { edited: edited.has("payment_app") })}
-        ${evidenceField("支付方式", tx.payment_method, { edited: edited.has("payment_method") })}
-        ${evidenceField("卡片尾号", tx.card_last4 ? `•••• ${tx.card_last4}` : null, { edited: edited.has("card_last4") })}
-      </div>
-      ${edited.size ? `<p class="evidence-hint">有 ${edited.size} 个字段被人工校正过，重新解析这张截图时会保留。</p>` : ""}
-    `;
+      <dl class="receipt-attributes">
+        ${receiptRow("分类", categoryLabel(tx.category), { icon, edited: edited.has("category") })}
+        ${receiptRow("消费内容", tx.thing || tx.product, { edited: edited.has("thing") })}
+        ${receiptRow("支付渠道", tx.payment_app && paymentLabel(tx.payment_app), { edited: edited.has("payment_app") })}
+        ${receiptRow("支付方式", tx.payment_method, { edited: edited.has("payment_method") })}
+        ${receiptRow("卡片尾号", tx.card_last4 && `•••• ${tx.card_last4}`, { edited: edited.has("card_last4") })}
+      </dl>
+      ${edited.size ? `<p class="evidence-hint">已人工校正 ${edited.size} 个字段，重新解析这张截图时会保留。</p>` : ""}`;
   }
 
   const draftCategory = state.evidenceDraftCategory ?? tx.category ?? "uncategorized";
@@ -2018,10 +2009,7 @@ function parsedFieldsSection(payload, editing) {
   }
 
   return `
-    <div class="evidence-section-head">
-      <h3 id="parsedHeading">校正解析字段</h3>
-    </div>
-    <form class="evidence-edit-form" data-evidence-form novalidate>
+    <form id="evidenceForm" class="evidence-edit-form" data-evidence-form novalidate>
       <div class="evidence-grid is-editing">
         ${EVIDENCE_EDIT_FIELDS.filter((field) => !field.embedded).map((field) => field.name === "amount"
           // 金额格里还套着「支出/收入」两个 label，外层不能再是 label（label 不能嵌套），改用 div
@@ -2032,18 +2020,13 @@ function parsedFieldsSection(payload, editing) {
             </div>
           `
           : `
-            <label class="evidence-field" for="evidenceEdit_${field.name}">
-              <span>${escapeHtml(field.label)}</span>
+            <div class="evidence-field">
+              <label for="evidenceEdit_${field.name}">${escapeHtml(field.label)}</label>
               ${field.name === "category" ? categoryPickerTrigger(draftCategory) : evidenceEditControl(field, tx)}
-            </label>
+            </div>
           `).join("")}
       </div>
-      <p class="evidence-edit-error" data-evidence-error hidden></p>
-      <div class="evidence-edit-actions">
-        <span class="evidence-hint">${payload.image_url ? "对照左上角的原始截图核对。" : "这笔没有截图，改动只作用于这条记录。"}</span>
-        <button class="btn btn-quiet btn-sm" type="button" data-evidence-cancel>取消</button>
-        <button class="btn btn-primary btn-sm" type="submit">保存</button>
-      </div>
+      <p class="evidence-edit-error" data-evidence-error role="alert" hidden></p>
     </form>
   `;
 }
@@ -3618,7 +3601,11 @@ async function patchSelectedCategory(fields, action = "保存分类") {
     await reloadCategories();
     setCategoryStatus("已保存", "success");
     renderAll();
-    if (state.evidencePayload) renderEvidence(state.evidencePayload, { editing: state.evidenceEditing });
+    if (state.evidencePayload) {
+      if (state.evidenceEditing) captureEvidenceDraftFields();
+      renderEvidence(state.evidencePayload, { editing: state.evidenceEditing });
+      updateReceiptSummary();
+    }
     return true;
   } catch (error) {
     setCategoryStatus(recoveryMessage(error, action), "error");
@@ -3633,7 +3620,7 @@ async function patchSelectedCategory(fields, action = "保存分类") {
 
 /* ------------------------------- 弹窗 ------------------------------- */
 
-const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])';
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select, textarea, summary, [tabindex]:not([tabindex="-1"])';
 const modalReturnFocus = new Map();
 
 function syncModalPageLock() {
@@ -3732,7 +3719,7 @@ function trapFocus(event) {
   if (!nodes.length) return;
   const first = nodes[0];
   const last = nodes[nodes.length - 1];
-  if (event.shiftKey && document.activeElement === first) {
+  if (event.shiftKey && (document.activeElement === first || document.activeElement === modal.querySelector('[role="dialog"]'))) {
     event.preventDefault();
     last.focus();
   } else if (!event.shiftKey && document.activeElement === last) {
@@ -3767,14 +3754,7 @@ function evidenceDeleteSection(payload) {
   if (payload.editable === false) return "";
   if (!state.evidenceDeleteConfirm) {
     return `
-      <section class="evidence-danger" aria-labelledby="deleteTransactionHeading">
-        <div>
-          <h3 id="deleteTransactionHeading">删除这笔记录</h3>
-          <p>如果这不是账单详情或无法订正，可以从本地账本永久删除。</p>
-        </div>
-        <button class="btn btn-danger btn-sm" type="button" data-evidence-delete>删除</button>
-      </section>
-    `;
+      <button class="receipt-delete" type="button" data-evidence-delete>${ph("trash")}删除这笔记录</button>`;
   }
   return `
     <section class="evidence-delete-confirm" role="alertdialog" aria-labelledby="deleteTransactionConfirmTitle" aria-describedby="deleteTransactionConfirmCopy">
@@ -3791,104 +3771,143 @@ function evidenceDeleteSection(payload) {
   `;
 }
 
-function evidenceDiagnosticsSection(payload) {
+function evidenceDiagnosticsSection(payload, editing) {
   const tx = payload.transaction || {};
   const warnings = Array.isArray(payload.parse_warnings) ? payload.parse_warnings : [];
   const uniqueWarnings = [...new Set(warnings.map(parseWarningLabel))];
-  const ocrConfidence = Number.isFinite(Number(tx.confidence)) ? `${Math.round(Number(tx.confidence) * 100)}%` : null;
-  const sourceLabel = evidenceSourceLabel(tx.classification_source);
-  const summaryText = [ocrConfidence ? `OCR ${ocrConfidence}` : null, sourceLabel].filter(Boolean).join(" · ") || "查看详情";
+  const confidence = (value) => value != null && value !== "" && Number.isFinite(Number(value))
+    ? `${Math.round(Number(value) * 100)}%` : "未提供";
   const ocrText = payload.ocr_text || "";
-  const ocrLines = ocrText ? ocrText.trim().split(/\r?\n/).filter(Boolean).length : 0;
-
+  const ocrLines = ocrText.trim().split(/\r?\n/).filter(Boolean).length;
+  const copy = (key, label) => `<button type="button" class="receipt-copy" data-evidence-copy="${key}" aria-label="${label}" title="${label}">${ph("copy")}</button>`;
   return `
-    <section class="evidence-section" aria-labelledby="diagnosticsHeading">
-      <details class="evidence-disclosure" data-evidence-diagnostics>
-        <summary class="evidence-disclosure-summary">
-          <span class="evidence-disclosure-lead">
-            <span class="evidence-disclosure-title" id="diagnosticsHeading">识别依据与 OCR 原文</span>
-            ${uniqueWarnings.length
-              ? `<span class="evidence-disclosure-alert" title="存在 ${uniqueWarnings.length} 条解析提醒，展开查看">${uniqueWarnings.length} 条提醒</span>`
-              : ""}
-          </span>
-          <span class="evidence-disclosure-tail">
-            <span class="evidence-disclosure-preview">${escapeHtml(summaryText)}</span>
-            ${ph("caret-down", "evidence-disclosure-caret")}
-          </span>
-        </summary>
-        <div class="evidence-disclosure-body">
-          <div class="evidence-subgrid">
-            ${evidenceField("OCR 解析可信度", ocrConfidence)}
-            ${evidenceField("分类来源", sourceLabel)}
-            ${evidenceField("分类可信度", Number(tx.classification_confidence) > 0 ? `${Math.round(Number(tx.classification_confidence) * 100)}%` : "未提供")}
-            ${evidenceField("交易编号", tx.transaction_uid)}
-          </div>
-          ${uniqueWarnings.length
-            ? `<div class="evidence-warning"><strong>解析提醒</strong>${uniqueWarnings.map((warning) => `<div>${escapeHtml(warning)}</div>`).join("")}</div>`
-            : `<div class="evidence-note">没有发现仍需处理的解析提醒。分类只使用结构化字段，不会把原始 OCR 文本发送给 DeepSeek。</div>`}
-          <div class="evidence-ocr-block">
-            <div class="evidence-ocr-head">
-              <span class="evidence-ocr-label">OCR 原文</span>
-              ${ocrLines ? `<span class="evidence-ocr-meta">${ocrLines} 行</span>` : ""}
-            </div>
-            <pre class="ocr-text">${escapeHtml(ocrText || "没有保存 OCR 文本。")}</pre>
-          </div>
-        </div>
-      </details>
-    </section>
-  `;
+    <details class="receipt-disclosure" data-evidence-diagnostics${editing ? " hidden" : ""}>
+      <summary>${ph("file-text")}<span>识别依据</span>${uniqueWarnings.length ? `<small class="receipt-alert">${uniqueWarnings.length} 条提醒</small>` : ""}${ph("caret-down", "receipt-caret")}</summary>
+      <div class="receipt-diagnostics">
+        <dl>
+          ${receiptRow("OCR 解析可信度", confidence(tx.confidence))}
+          ${receiptRow("分类来源", evidenceSourceLabel(tx.classification_source))}
+          ${receiptRow("分类可信度", Number(tx.classification_confidence) > 0 ? confidence(tx.classification_confidence) : "未提供")}
+          ${receiptRow("交易编号", tx.transaction_uid, { action: tx.transaction_uid ? copy("uid", "复制交易编号") : "" })}
+        </dl>
+        ${uniqueWarnings.length ? `<div class="evidence-warning"><strong>解析提醒</strong>${uniqueWarnings.map((warning) => `<div>${escapeHtml(warning)}</div>`).join("")}</div>` : '<p class="evidence-hint">没有待处理的解析提醒。</p>'}
+        <p class="evidence-hint">分类仅使用结构化字段，原始 OCR 文本不会发送给 DeepSeek。</p>
+        <details class="receipt-disclosure receipt-ocr">
+          <summary><span>OCR 原文</span>${ocrLines ? `<small>${ocrLines} 行</small>` : ""}${ph("caret-down", "receipt-caret")}</summary>
+          ${ocrText ? `<div class="receipt-ocr-tools">${copy("ocr", "复制 OCR 原文")}</div><pre class="ocr-text" tabindex="0" aria-label="OCR 原文">${escapeHtml(ocrText)}</pre>` : '<p class="evidence-hint">没有保存 OCR 文本。</p>'}
+        </details>
+      </div>
+    </details>`;
+}
+
+function receiptSource(payload, missing, editing) {
+  const tx = payload.transaction;
+  const status = missing.length ? "待订正" : tx.classification_status === "pending" ? "等待分类" : "证据完整";
+  const title = `<span class="receipt-source-title">原始账单</span><small class="receipt-status">${status}</small>`;
+  const url = escapeHtml(payload.image_url || "");
+  const image = `<img src="${url}" alt="${escapeHtml(tx.merchant || "交易")}的原始账单截图" />`;
+  const aside = url ? `<aside class="receipt-source"><div class="receipt-source-head">${title}</div>
+    <button type="button" data-receipt-open aria-label="查看原始账单大图">${image}<span>${ph("corners-out")}查看原图</span></button></aside>` : "";
+  const entry = url ? `<button type="button" class="receipt-source-entry" data-receipt-open>${image}<span>${title}</span>${ph("caret-right")}</button>` : "";
+  const ocrHint = payload.ocr_text
+    ? `<span data-evidence-ocr-hint${editing ? " hidden" : ""}>，可展开识别依据查看 OCR 原文</span>`
+    : "";
+  const empty = `<div class="receipt-no-image"${url ? " hidden" : ""}>${ph("receipt")}<div>${title}<p>没有可用截图${ocrHint}。</p></div></div>`;
+  return { aside, entry: entry + empty };
+}
+
+function updateReceiptBar() {
+  const drawer = $("evidenceDrawer");
+  const editing = state.evidenceEditing;
+  const picking = editing && state.evidenceCategoryPickerOpen;
+  $("evidenceTitle").textContent = picking ? "选择分类" : editing ? "校正交易" : "交易详情";
+  drawer.querySelector("[data-drawer-close]").hidden = editing;
+  drawer.querySelector("[data-evidence-cancel]").hidden = !editing;
+  drawer.querySelector("[data-evidence-cancel]").textContent = picking ? "返回" : "取消";
+  drawer.querySelector("[data-evidence-edit]").hidden = editing || !state.evidencePayload || state.evidencePayload.editable === false;
+  $("evidenceSave").hidden = !editing || picking;
 }
 
 function renderEvidence(payload, { editing = false } = {}) {
   state.evidencePayload = payload;
-  const tx = payload.transaction || {};
+  state.evidenceEditing = editing;
+  const tx = payload.transaction;
   const missing = transactionCorrectionFields(tx);
-  const status = $("evidenceStatus");
-  status.textContent = missing.length ? "待订正" : tx.classification_status === "pending" ? "等待分类" : "证据完整";
-  status.classList.toggle("needs-correction", missing.length > 0);
-  $("evidenceTitle").textContent = tx.merchant || tx.product || "未知商户";
-  $("evidenceSubtitle").textContent = `${tx.paid_at ? displayDate(tx.paid_at) : "交易时间待补"} · ${Number(tx.amount) > 0 ? signedMoney(tx) : isFullyRefunded(tx) ? "已全额退款" : "金额待补"}`;
-  $("evidenceContent").innerHTML = `
-    ${missing.length ? `
-      <div class="evidence-correction-note" role="status">
-        <strong>这笔记录已保留，暂未计入消费统计</strong>
-        <span>请补全${escapeHtml(missing.map((field) => CORRECTION_FIELD_LABELS[field] || field).join("、"))}，或确认它不是账单后删除。</span>
-      </div>
-    ` : ""}
-    <section class="evidence-section" aria-labelledby="captureHeading">
-      <h3 id="captureHeading">原始账单</h3>
-      <div class="evidence-image-frame">
-        ${payload.image_url
-          ? `<img src="${escapeHtml(payload.image_url)}" alt="${escapeHtml(tx.merchant || "交易")}的原始账单截图" />`
-          : `<div class="evidence-unavailable">这笔记录没有可用截图。交易字段仍可通过 OCR 文本核查。</div>`}
-      </div>
-    </section>
-    <section class="evidence-section" aria-labelledby="parsedHeading" data-parsed-host>
-      ${parsedFieldsSection(payload, editing)}
-    </section>
-    ${evidenceDiagnosticsSection(payload)}
-    ${evidenceDeleteSection(payload)}
-  `;
+  const source = receiptSource(payload, missing, editing);
+  const content = $("evidenceContent");
+  content.classList.toggle("has-receipt", Boolean(source.aside));
+  content.innerHTML = `${source.aside}
+    <div class="receipt-scroll" data-lenis-prevent>
+      <section class="receipt-summary" aria-label="交易摘要">${receiptSummary(tx, payload.edited_fields)}</section>
+      ${missing.length ? `<div class="evidence-correction-note" role="status"><strong>待订正 · 暂未计入消费统计</strong><span>请补全${escapeHtml(missing.map((field) => CORRECTION_FIELD_LABELS[field] || field).join("、"))}。若这不是账单，可以删除这笔记录。</span></div>` : ""}
+      <section data-parsed-host aria-label="交易字段">${parsedFieldsSection(payload, editing)}</section>
+      ${source.entry}${evidenceDiagnosticsSection(payload, editing)}
+      <div class="receipt-danger-zone"${editing || payload.editable === false ? " hidden" : ""}>${evidenceDeleteSection(payload)}</div>
+    </div>`;
+  updateReceiptBar();
 }
 
-/** 只换「解析字段」这一段，不重绘整个抽屉，避免截图闪一下、滚动位置跳掉。 */
+function updateReceiptSummary() {
+  const payload = state.evidencePayload;
+  const draft = state.evidenceEditing ? state.evidenceDraftFields : null;
+  $("evidenceContent").querySelector(".receipt-summary").innerHTML = receiptSummary(
+    { ...payload.transaction, ...draft }, payload.edited_fields);
+}
+
 function setEvidenceEditing(editing) {
-  const host = $("evidenceContent")?.querySelector("[data-parsed-host]");
-  if (!host || !state.evidencePayload) return;
+  if (!state.evidencePayload || state.evidencePayload.editable === false) return;
   state.evidenceEditing = editing;
   state.evidenceCategoryPickerOpen = false;
-  state.evidenceDraftCategory = editing ? (state.evidencePayload.transaction?.category ?? "uncategorized") : null;
+  state.evidenceDraftCategory = editing ? state.evidencePayload.transaction.category ?? "uncategorized" : null;
   state.evidenceDraftFields = null;
-  host.innerHTML = parsedFieldsSection(state.evidencePayload, editing);
-  if (editing) host.querySelector("input, select")?.focus({ preventScroll: true });
-  else host.querySelector("[data-evidence-edit]")?.focus({ preventScroll: true });
+  const content = $("evidenceContent");
+  content.querySelector("[data-evidence-diagnostics]").hidden = editing;
+  const ocrHint = content.querySelector("[data-evidence-ocr-hint]");
+  if (ocrHint) ocrHint.hidden = editing;
+  content.querySelector(".receipt-danger-zone").hidden = editing;
+  setDeleteConfirmation(false);
+  content.querySelector("[data-parsed-host]").innerHTML = parsedFieldsSection(state.evidencePayload, editing);
+  updateReceiptBar();
+  updateReceiptSummary();
+  content.querySelector(".receipt-scroll").scrollTop = 0;
+  $("evidenceDrawer").querySelector(editing ? "[data-evidence-cancel]" : "[data-evidence-edit]").focus({ preventScroll: true });
 }
 
-/** 只重绘「校正表单」这一层，用于分类网格的开/关/选择——不重新拿 draft 值，保留用户已改动的其它字段。 */
 function rerenderEvidenceEditView() {
-  const host = $("evidenceContent")?.querySelector("[data-parsed-host]");
-  if (!host || !state.evidencePayload) return;
-  host.innerHTML = parsedFieldsSection(state.evidencePayload, true);
+  $("evidenceContent").querySelector("[data-parsed-host]").innerHTML = parsedFieldsSection(state.evidencePayload, true);
+  updateReceiptBar();
+}
+
+function setDeleteConfirmation(confirm) {
+  state.evidenceDeleteConfirm = confirm;
+  $("evidenceContent").querySelector(".receipt-danger-zone").innerHTML = evidenceDeleteSection(state.evidencePayload);
+}
+
+function leaveCategoryPicker() {
+  state.evidenceCategoryPickerOpen = false;
+  rerenderEvidenceEditView();
+  $("evidenceContent").querySelector("[data-evidence-category-trigger]")?.focus();
+}
+
+function backFromEvidence() {
+  if (state.evidenceSaving || state.evidenceDeleting) return;
+  if (state.evidenceCategoryPickerOpen) leaveCategoryPicker();
+  else if (state.evidenceEditing) setEvidenceEditing(false);
+  else if (state.evidenceDeleteConfirm) {
+    setDeleteConfirmation(false);
+    $("evidenceContent").querySelector("[data-evidence-delete]")?.focus();
+  } else closeEvidence();
+}
+
+async function refreshTransactionViews() {
+  try {
+    await Promise.all([loadSnapshot(), reloadCategories()]);
+    renderAll();
+    if (!$("trendModal").hidden) renderTrendModal({ preserveSelection: true });
+    window.refreshCfoMotion?.();
+  } catch (error) {
+    showToast(recoveryMessage(error, "刷新账本显示"), "error");
+  }
 }
 
 async function saveEvidenceEdits(form) {
@@ -3900,20 +3919,26 @@ async function saveEvidenceEdits(form) {
   const fields = {};
   for (const { name } of EVIDENCE_EDIT_FIELDS) fields[name] = String(data.get(name) ?? "").trim();
 
+  // 历史渠道值可能已不在选项表里，只改别的字段时仍然保留。
+  if (fields.payment_app && fields.payment_app === state.evidencePayload.transaction.payment_app && !(fields.payment_app in paymentAppNames)) delete fields.payment_app;
   const errorNode = form.querySelector("[data-evidence-error]");
-  const submit = form.querySelector('button[type="submit"]');
+  const submit = $("evidenceSave");
   const fail = (message) => {
     if (!errorNode) return;
     errorNode.textContent = message;
     errorNode.hidden = false;
+    errorNode.scrollIntoView({ block: "nearest" });
   };
   if (errorNode) errorNode.hidden = true;
 
   // 服务端会再校验一遍，这里只是让明显的错误不用等一个来回。
-  if (!fields.amount || !(Number(fields.amount) > 0)) return fail("金额要填一个大于 0 的数字。");
+  // 全额退款的零净额是有效历史值，跳过金额即可用现有接口完成核对。
+  if (isFullyRefunded(state.evidencePayload.transaction) && fields.amount !== "" && Number(fields.amount) === 0 && fields.direction === "outflow") delete fields.amount;
+  if ("amount" in fields && !(Number(fields.amount) > 0)) return fail("金额要填一个大于 0 的数字。");
   if (!fields.paid_at) return fail("交易时间不能为空。");
 
   state.evidenceSaving = true;
+  form.inert = true;
   if (submit) {
     submit.disabled = true;
     submit.textContent = "保存中…";
@@ -3930,20 +3955,17 @@ async function saveEvidenceEdits(form) {
 
     state.evidenceDeleteConfirm = false;
     renderEvidence(payload);
-    state.evidenceEditing = false;
+    $("evidenceDrawer").querySelector("[data-evidence-edit]")?.focus({ preventScroll: true });
 
-    // 金额和时间会改变每一个派生视图，重新拉一次快照最省心。
-    await Promise.all([loadSnapshot(), reloadCategories()]);
-    renderAll();
-    if (!$("trendModal").hidden) renderTrendModal({ preserveSelection: true });
-    window.refreshCfoMotion?.();
+    await refreshTransactionViews();
     const saved = (payload.saved_fields || []).length;
-    if (!saved) showToast("没有需要保存的改动");
+    if (!saved) showToast("已核对这笔交易");
     else showToast(payload.persisted ? `已校正 ${saved} 个字段，重新解析这张截图时会保留` : `已校正 ${saved} 个字段`);
   } catch (error) {
     fail(recoveryMessage(error, "保存交易改动"));
   } finally {
     state.evidenceSaving = false;
+    form.inert = false;
     if (submit && submit.isConnected) {
       submit.disabled = false;
       submit.textContent = "保存";
@@ -3970,11 +3992,8 @@ async function deleteActiveTransaction() {
     });
     const payload = await response.json();
     if (!response.ok || !payload.ok) throw new Error(payload.answer || `删除失败：HTTP ${response.status}`);
-    closeEvidence();
-    await Promise.all([loadSnapshot(), reloadCategories()]);
-    renderAll();
-    if (!$("trendModal").hidden) renderTrendModal({ preserveSelection: true });
-    window.refreshCfoMotion?.();
+    await refreshTransactionViews();
+    if (uid === state.activeEvidenceUid) closeEvidence();
     showToast("交易及本地证据已删除");
   } catch (error) {
     if (errorNode && errorNode.isConnected) {
@@ -3992,25 +4011,32 @@ async function deleteActiveTransaction() {
   }
 }
 
-async function openEvidence(transactionUid) {
+function fitEvidenceViewport() {
+  const drawer = $("evidenceDrawer");
+  const viewport = window.visualViewport;
+  if (drawer.hidden || !viewport || viewport.scale !== 1) return;
+  drawer.style.setProperty("--receipt-view-height", `${viewport.height}px`);
+  drawer.style.setProperty("--receipt-view-top", `${viewport.offsetTop}px`);
+}
+
+async function openEvidence(transactionUid, opener = document.activeElement) {
   if (!transactionUid) return;
   state.activeEvidenceUid = transactionUid;
   state.evidencePayload = null;
   state.evidenceEditing = false;
   state.evidenceDeleteConfirm = false;
-  state.returnFocusElement = document.activeElement;
+  state.returnFocusElement = opener;
+  state.evidenceOrigin = opener?.parentElement?.closest("[id]") || null;
   const drawer = $("evidenceDrawer");
   transitionWatchers.get(drawer.querySelector(".evidence-drawer"))?.();
-  const localTx = state.transactions.find((tx) => tx.transaction_uid === transactionUid);
-  const localNeedsCorrection = Boolean(localTx && needsCorrection(localTx));
-  $("evidenceStatus").textContent = localNeedsCorrection ? "待订正" : "交易证据";
-  $("evidenceStatus").classList.toggle("needs-correction", localNeedsCorrection);
-  $("evidenceTitle").textContent = localTx?.merchant || localTx?.product || "正在载入";
-  $("evidenceSubtitle").textContent = localTx
-    ? `${localTx.paid_at ? displayDate(localTx.paid_at) : "交易时间待补"} · ${Number(localTx.amount) > 0 ? formatMoney(localTx.amount) : isFullyRefunded(localTx) ? "已全额退款" : "金额待补"}`
-    : "--";
-  $("evidenceContent").innerHTML = `<div class="evidence-loading">正在读取本地截图、OCR 与解析记录…</div>`;
+  state.evidenceDraftFields = null;
+  state.evidenceDraftCategory = null;
+  state.evidenceCategoryPickerOpen = false;
+  updateReceiptBar();
+  $("evidenceContent").classList.remove("has-receipt");
+  $("evidenceContent").innerHTML = '<div class="evidence-loading" role="status">正在读取交易详情…</div>';
   drawer.hidden = false;
+  fitEvidenceViewport();
   syncModalPageLock();
   requestAnimationFrame(() => {
     drawer.classList.add("drawer-visible");
@@ -4024,7 +4050,7 @@ async function openEvidence(transactionUid) {
     if (state.activeEvidenceUid === transactionUid) renderEvidence(payload);
   } catch (error) {
     if (state.activeEvidenceUid !== transactionUid) return;
-    $("evidenceContent").innerHTML = `<div class="evidence-error"><strong>无法读取这笔交易的证据</strong><span>${escapeHtml(recoveryMessage(error, "读取交易证据"))}</span></div>`;
+    $("evidenceContent").innerHTML = `<div class="evidence-error" role="alert"><strong>无法读取这笔交易的证据</strong><span>${escapeHtml(recoveryMessage(error, "读取交易证据"))}</span></div>`;
   }
 }
 
@@ -4037,6 +4063,8 @@ function closeEvidence() {
   state.evidencePayload = null;
   state.evidenceEditing = false;
   state.evidenceDeleteConfirm = false;
+  if ($("receiptViewer").open) $("receiptViewer").close();
+  $("receiptViewer").querySelector(".receipt-canvas").replaceChildren();
   afterTransition(panel, () => {
     if (drawer.classList.contains("drawer-visible")) return;
     drawer.hidden = true;
@@ -4047,9 +4075,12 @@ function closeEvidence() {
   // 找同一笔交易的新按钮接住焦点，键盘用户不会被扔回页首。
   const back = state.returnFocusElement;
   if (back instanceof HTMLElement) {
-    const target = back.isConnected
-      ? back
-      : uid && topmostOpenModal()?.querySelector(`[data-transaction-uid="${CSS.escape(uid)}"]`);
+    const scope = $(state.evidenceOrigin?.id) || topmostOpenModal() || $("transactionList");
+    const selector = `[data-transaction-uid="${CSS.escape(uid || "")}"]`;
+    const target = back.isConnected ? back : scope?.querySelector(selector)
+      || scope?.querySelector("[data-transaction-uid], button:not(:disabled)")
+      || topmostOpenModal()?.querySelector("[data-modal-close]") || $("ledgerTitle");
+    if (target && !target.matches(FOCUSABLE)) target.tabIndex = -1;
     target?.focus({ preventScroll: true });
   }
 }
@@ -5403,7 +5434,7 @@ function renderTransactions() {
           data-motion-row
           data-transaction-uid="${escapeHtml(tx.transaction_uid || "")}"
           tabindex="0"
-          aria-label="查看 ${escapeHtml(title)} ${escapeHtml(formatMoney(tx.amount))} 的交易证据"
+          aria-label="查看 ${escapeHtml(title)} ${escapeHtml(formatMoney(tx.amount))} 的交易详情"
         >
           <td role="cell" class="td-time">${escapeHtml(displayDate(tx.paid_at))}</td>
           <td role="cell" class="td-main">
@@ -6054,7 +6085,7 @@ function wireCapture() {
   });
   $("captureItemList").addEventListener("click", (event) => {
     const transaction = event.target.closest("[data-transaction-uid]");
-    if (transaction?.dataset.transactionUid) openEvidence(transaction.dataset.transactionUid);
+    if (transaction?.dataset.transactionUid) openEvidence(transaction.dataset.transactionUid, transaction);
   });
 
   // 在手机上记完一笔、切回电脑上的网页时，顺手把账本刷新一下
@@ -6692,53 +6723,89 @@ function wireInteractions() {
     });
   });
 
-  $("evidenceDrawer").addEventListener("click", (event) => {
+  const evidenceDrawer = $("evidenceDrawer");
+  window.visualViewport?.addEventListener("resize", fitEvidenceViewport);
+  window.visualViewport?.addEventListener("scroll", fitEvidenceViewport);
+  const viewer = $("receiptViewer");
+  const viewerZoom = viewer.querySelector("[data-receipt-zoom]");
+  evidenceDrawer.addEventListener("error", (event) => {
+    if (!event.target.matches?.("[data-receipt-open] img")) return;
+    const content = $("evidenceContent");
+    content.classList.remove("has-receipt");
+    content.querySelector(".receipt-source")?.remove();
+    content.querySelector(".receipt-source-entry")?.remove();
+    content.querySelector(".receipt-no-image").hidden = false;
+  }, true);
+  evidenceDrawer.addEventListener("input", (event) => {
+    if (!event.target.closest("[data-evidence-form]")) return;
+    captureEvidenceDraftFields();
+    if (["direction", "amount", "merchant", "paid_at"].includes(event.target.name)) updateReceiptSummary();
+  });
+  evidenceDrawer.addEventListener("click", async (event) => {
+    const receipt = event.target.closest("[data-receipt-open]");
+    if (receipt) {
+      // 复用已加载的图片资源，浏览原图时保留表单和滚动位置。
+      viewer.querySelector(".receipt-canvas").replaceChildren(receipt.querySelector("img").cloneNode());
+      viewer.classList.remove("is-zoomed");
+      viewerZoom.setAttribute("aria-pressed", "false");
+      viewerZoom.textContent = "放大";
+      viewer.showModal();
+      viewer.querySelector(".receipt-canvas").scrollTo(0, 0);
+      return;
+    }
+    if (event.target.closest("[data-receipt-back]") || event.target === viewer) {
+      viewer.close();
+      return;
+    }
+    if (event.target.closest("[data-receipt-zoom], .receipt-canvas img")) {
+      const zoomed = viewer.classList.toggle("is-zoomed");
+      viewerZoom.setAttribute("aria-pressed", String(zoomed));
+      viewerZoom.textContent = zoomed ? "适应屏幕" : "放大";
+      return;
+    }
+    const copy = event.target.closest("[data-evidence-copy]");
+    if (copy) {
+      const value = copy.dataset.evidenceCopy === "uid" ? state.evidencePayload.transaction.transaction_uid : state.evidencePayload.ocr_text;
+      showToast(await copyText(value) ? "已复制" : "复制失败，可选中文字手动复制");
+      return;
+    }
+    if (state.evidenceSaving || state.evidenceDeleting) return;
     if (event.target.closest("[data-evidence-edit]")) {
       setEvidenceEditing(true);
       return;
     }
     if (event.target.closest("[data-evidence-cancel]")) {
-      setEvidenceEditing(false);
+      backFromEvidence();
       return;
     }
     if (event.target.closest("[data-evidence-category-trigger]")) {
       captureEvidenceDraftFields();
       state.evidenceCategoryPickerOpen = true;
       rerenderEvidenceEditView();
-      $("evidenceContent")?.querySelector("[data-evidence-category-back]")?.focus({ preventScroll: true });
-      return;
-    }
-    if (event.target.closest("[data-evidence-category-back]")) {
-      state.evidenceCategoryPickerOpen = false;
-      rerenderEvidenceEditView();
-      $("evidenceContent")?.querySelector("[data-evidence-category-trigger]")?.focus({ preventScroll: true });
+      const grid = $("evidenceContent").querySelector(".category-picker-grid");
+      (grid.querySelector(".is-selected") || grid.querySelector("button"))?.focus();
       return;
     }
     const categoryPick = event.target.closest("[data-evidence-category-pick]");
     if (categoryPick) {
       state.evidenceDraftCategory = categoryPick.dataset.evidenceCategoryPick;
-      state.evidenceCategoryPickerOpen = false;
-      rerenderEvidenceEditView();
-      $("evidenceContent")?.querySelector("[data-evidence-category-trigger]")?.focus({ preventScroll: true });
+      leaveCategoryPicker();
       return;
     }
     if (event.target.closest("[data-evidence-delete]")) {
-      state.evidenceDeleteConfirm = true;
-      renderEvidence(state.evidencePayload);
-      $("evidenceContent")?.querySelector("[data-evidence-delete-cancel]")?.focus({ preventScroll: true });
+      setDeleteConfirmation(true);
+      $("evidenceContent").querySelector("[data-evidence-delete-cancel]")?.focus();
       return;
     }
     if (event.target.closest("[data-evidence-delete-cancel]")) {
-      state.evidenceDeleteConfirm = false;
-      renderEvidence(state.evidencePayload);
-      $("evidenceContent")?.querySelector("[data-evidence-delete]")?.focus({ preventScroll: true });
+      backFromEvidence();
       return;
     }
     if (event.target.closest("[data-evidence-delete-confirm]")) {
       deleteActiveTransaction();
       return;
     }
-    if (event.target === $("evidenceDrawer") || event.target.closest("[data-drawer-close]")) closeEvidence();
+    if (event.target === $("evidenceDrawer") || event.target.closest("[data-drawer-close]")) backFromEvidence();
   });
 
   // 表单是 innerHTML 重绘出来的，只能在抽屉上做事件委托。
@@ -7032,7 +7099,7 @@ function wireInteractions() {
       return;
     }
     const transaction = event.target.closest("[data-transaction-uid]");
-    if (transaction) openEvidence(transaction.dataset.transactionUid);
+    if (transaction) openEvidence(transaction.dataset.transactionUid, transaction);
   };
   $("trendDetail").addEventListener("click", handleTrendDrilldownClick);
   $("trendSidePanel").addEventListener("click", handleTrendDrilldownClick);
@@ -7120,14 +7187,17 @@ function wireInteractions() {
         window.skipCfoOpening?.();
         return;
       }
-      if (state.chatExpanded) {
-        closeChatExpanded();
+      if (!$("evidenceDrawer").hidden) {
+        if ($("receiptViewer").open) return;
+        const disclosure = document.activeElement?.closest(".receipt-disclosure[open]");
+        if (disclosure) {
+          disclosure.open = false;
+          disclosure.querySelector("summary").focus();
+        } else backFromEvidence();
         return;
       }
-      // 证据抽屉永远叠在最上面（趋势弹窗里点交易就会这样开）：先关它，
-      // 不然 Esc 会越过抽屉把底下的弹窗关掉，抽屉反而悬空留着。
-      if (!$("evidenceDrawer").hidden) {
-        closeEvidence();
+      if (state.chatExpanded) {
+        closeChatExpanded();
         return;
       }
       const modal = topmostOpenModal();
@@ -7135,7 +7205,8 @@ function wireInteractions() {
       return;
     }
 
-    const profileOpen = !$("profileReportModal").hidden;
+    if ($("receiptViewer").open) return;
+    const profileOpen = $("evidenceDrawer").hidden && !$("profileReportModal").hidden;
     const tag = document.activeElement?.tagName;
     if (profileOpen && tag !== "INPUT" && tag !== "TEXTAREA" && ["ArrowLeft", "ArrowRight"].includes(event.key)) {
       event.preventDefault();
@@ -7260,7 +7331,7 @@ function wireInteractions() {
       return;
     }
     if (decisionAction === "evidence") {
-      openEvidence(uid);
+      openEvidence(uid, button);
       return;
     }
     if (decisionAction === "trend") {
@@ -7387,7 +7458,7 @@ function wireInteractions() {
       return;
     }
     const transaction = event.target.closest("[data-transaction-uid]");
-    if (transaction) openEvidence(transaction.dataset.transactionUid);
+    if (transaction) openEvidence(transaction.dataset.transactionUid, transaction);
   });
 
   $("transactionList").addEventListener("keydown", (event) => {
@@ -7395,12 +7466,12 @@ function wireInteractions() {
     const transaction = event.target.closest("[data-transaction-uid]");
     if (!transaction) return;
     event.preventDefault();
-    openEvidence(transaction.dataset.transactionUid);
+    openEvidence(transaction.dataset.transactionUid, transaction);
   });
 
   $("correctionQueue").addEventListener("click", (event) => {
     const transaction = event.target.closest("[data-transaction-uid]");
-    if (transaction) openEvidence(transaction.dataset.transactionUid);
+    if (transaction) openEvidence(transaction.dataset.transactionUid, transaction);
   });
 
   // 捕获阶段：#filterBar 自己的处理器会重建 innerHTML，冒泡时 target 已脱离文档，
@@ -7419,7 +7490,7 @@ function wireInteractions() {
 
   // 弹层开着时 Esc 收起，焦点回到「更多分类」，键盘用户不会迷路。
   document.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape" || !state.ledgerFilterExpanded) return;
+    if (event.key !== "Escape" || !state.ledgerFilterExpanded || !$("evidenceDrawer").hidden) return;
     setFilterPopoverOpen(false);
     $("filterBar").querySelector('[data-filter-action="toggle-more"]')?.focus({ preventScroll: true });
   });

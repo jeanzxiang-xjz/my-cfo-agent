@@ -577,7 +577,7 @@ function LedgerPanel() {
             </span>
             <h2 id="ledgerTitle">可追溯交易</h2>
           </div>
-          <p>打开任意一笔，核查截图、OCR 与分类依据。</p>
+          <p>点开一笔交易，查看详情与原始账单。</p>
         </div>
       </header>
 
@@ -1129,19 +1129,22 @@ function EvidenceDrawer() {
   return (
     <div id="evidenceDrawer" className="drawer-backdrop" hidden>
       <aside className="evidence-drawer" role="dialog" aria-modal="true" aria-labelledby="evidenceTitle" tabIndex={-1}>
-        <div className="drawer-header">
-          <div>
-            <span id="evidenceStatus" className="evidence-status">交易证据</span>
-            <h2 id="evidenceTitle">正在载入</h2>
-            <p id="evidenceSubtitle">--</p>
-          </div>
-          <button className="modal-close" type="button" data-drawer-close aria-label="关闭交易证据">
-            <Ph name="x" />
-          </button>
-        </div>
-        <div id="evidenceContent" className="evidence-content" aria-live="polite">
-          <div className="evidence-loading">正在读取本地证据…</div>
-        </div>
+        <header className="receipt-bar">
+          <button className="receipt-back" type="button" data-drawer-close aria-label="关闭交易详情"><Ph name="x" /></button>
+          <button className="receipt-action" type="button" data-evidence-cancel hidden>取消</button>
+          <h2 id="evidenceTitle">交易详情</h2>
+          <button className="receipt-action" type="button" data-evidence-edit hidden><Ph name="pencil-simple" />校正</button>
+          <button className="btn btn-primary" id="evidenceSave" type="submit" form="evidenceForm" hidden>保存</button>
+        </header>
+        <div id="evidenceContent" className="evidence-content" />
+        <dialog id="receiptViewer" className="receipt-viewer" aria-labelledby="receiptViewerTitle">
+          <header className="receipt-bar">
+            <button className="receipt-back" type="button" data-receipt-back aria-label="返回交易"><Ph name="caret-left" /></button>
+            <h2 id="receiptViewerTitle">原始账单</h2>
+            <button className="receipt-action" type="button" data-receipt-zoom aria-pressed="false">放大</button>
+          </header>
+          <div className="receipt-canvas" data-lenis-prevent />
+        </dialog>
       </aside>
     </div>
   );
