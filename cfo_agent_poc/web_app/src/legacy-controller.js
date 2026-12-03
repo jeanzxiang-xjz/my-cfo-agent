@@ -3789,7 +3789,11 @@ function evidenceDiagnosticsSection(payload, editing) {
   const copy = (key, label) => `<button type="button" class="receipt-copy" data-evidence-copy="${key}" aria-label="${label}" title="${label}">${ph("copy")}</button>`;
   return `
     <details class="receipt-disclosure" data-evidence-diagnostics${editing ? " hidden" : ""}>
-      <summary>${ph("file-text")}<span>识别依据</span>${uniqueWarnings.length ? `<small class="receipt-alert">${uniqueWarnings.length} 条提醒</small>` : ""}${ph("caret-down", "receipt-caret")}</summary>
+      <summary>
+        ${ph("file-text")}<span>识别依据</span>
+        ${uniqueWarnings.length ? `<small class="receipt-alert">${ph("warning-circle")}${uniqueWarnings.length} 条提醒</small>` : ""}
+        ${ph("caret-down", "receipt-caret")}
+      </summary>
       <div class="receipt-diagnostics">
         <dl>
           ${receiptRow("OCR 解析可信度", confidence(tx.confidence))}
@@ -3797,11 +3801,18 @@ function evidenceDiagnosticsSection(payload, editing) {
           ${receiptRow("分类可信度", Number(tx.classification_confidence) > 0 ? confidence(tx.classification_confidence) : "未提供")}
           ${receiptRow("交易编号", tx.transaction_uid, { action: tx.transaction_uid ? copy("uid", "复制交易编号") : "" })}
         </dl>
-        ${uniqueWarnings.length ? `<div class="evidence-warning"><strong>解析提醒</strong>${uniqueWarnings.map((warning) => `<div>${escapeHtml(warning)}</div>`).join("")}</div>` : ""}
-        <p class="evidence-hint">分类仅使用结构化字段，原始 OCR 文本不会发送给 DeepSeek。</p>
+        ${uniqueWarnings.length ? `
+          <div class="receipt-warnings">
+            <strong>解析提醒</strong>
+            <ul>${uniqueWarnings.map((warning) => `<li>${escapeHtml(warning)}</li>`).join("")}</ul>
+          </div>` : ""}
         <details class="receipt-disclosure receipt-ocr">
           <summary><span>OCR 原文</span>${ocrLines ? `<small>${ocrLines} 行</small>` : ""}${ph("caret-down", "receipt-caret")}</summary>
-          ${ocrText ? `<div class="receipt-ocr-tools">${copy("ocr", "复制 OCR 原文")}</div><pre class="ocr-text" tabindex="0" aria-label="OCR 原文">${escapeHtml(ocrText)}</pre>` : '<p class="evidence-hint">没有保存 OCR 文本。</p>'}
+          ${ocrText ? `
+            <div class="receipt-ocr-content">
+              ${copy("ocr", "复制 OCR 原文")}
+              <pre class="ocr-text" tabindex="0" aria-label="OCR 原文">${escapeHtml(ocrText)}</pre>
+            </div>` : '<p class="evidence-hint">没有保存 OCR 文本。</p>'}
         </details>
       </div>
     </details>`;

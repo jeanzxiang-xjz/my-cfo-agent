@@ -6879,7 +6879,6 @@ svg.category-symbol {
 .evidence-loading,
 .evidence-error,
 .evidence-note,
-.evidence-warning,
 .evidence-correction-note {
   display: grid;
   gap: 6px;
@@ -6908,14 +6907,12 @@ svg.category-symbol {
   color: var(--jade-9);
 }
 
-.evidence-warning,
 .evidence-correction-note {
   border-color: var(--amber-6);
   background: var(--amber-bg);
   color: color-mix(in srgb, var(--amber-8) 78%, var(--text));
 }
 
-.evidence-warning strong,
 .evidence-correction-note strong {
   color: var(--amber-8);
   font-weight: 600;
@@ -7340,13 +7337,14 @@ svg.category-symbol {
 }
 
 .ocr-text {
-  max-height: 300px;
+  grid-area: text;
+  min-width: 0;
+  max-height: 220px;
   margin: 0;
-  padding: var(--sp-4);
+  padding: 12px 4px 12px 12px;
   overflow: auto;
-  border: 1px solid var(--line);
-  border-radius: var(--r-lg);
-  background: var(--ink-1);
+  overscroll-behavior: contain;
+  border-radius: var(--r-md);
   color: var(--ink-10);
   font-family: var(--mono);
   font-size: var(--fs-xs);
@@ -7373,14 +7371,55 @@ svg.category-symbol {
 .receipt-disclosure .receipt-caret { margin-left: auto; width: 15px; transition: transform var(--dur-2) var(--ease-out); }
 .receipt-disclosure[open] > summary > .receipt-caret { transform: rotate(180deg); }
 .receipt-disclosure > summary small { font-size: var(--fs-micro); color: var(--muted); font-weight: 400; }
-.receipt-disclosure > summary .receipt-alert { color: var(--amber-8); }
-.receipt-diagnostics { padding-bottom: 12px; }
-.receipt-diagnostics dl { margin: 0 0 12px; }
-.receipt-diagnostics .receipt-row { font-size: var(--fs-xs); padding-block: 9px; }
+.receipt-disclosure > summary .receipt-alert {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: auto;
+  color: var(--amber-8);
+  white-space: nowrap;
+}
+.receipt-alert > svg.ph { width: 14px; height: 14px; color: inherit; }
+.receipt-alert + .receipt-caret,
+.receipt-ocr > summary > small + .receipt-caret { margin-inline-start: 0; }
+.receipt-diagnostics dl { margin: 0; }
+.receipt-diagnostics .receipt-row { min-height: 44px; padding-block: 3px; font-size: var(--fs-xs); }
 .receipt-diagnostics .receipt-row:last-child dd { display: grid; grid-template-columns: minmax(0, auto) auto; align-items: center; }
-.receipt-copy { min-height: 36px; width: 36px; color: var(--muted); }
-.receipt-ocr-tools { text-align: right; }
-.receipt-ocr pre { max-height: 220px; overscroll-behavior: contain; }
+.receipt-warnings {
+  padding-block: 10px;
+  border-top: 1px solid var(--line);
+  color: var(--text);
+  font-size: var(--fs-xs);
+}
+.receipt-warnings strong { color: var(--amber-8); font-weight: 600; }
+.receipt-warnings ul { margin: 4px 0 0; padding-inline-start: 1.2em; }
+.receipt-warnings li + li { margin-top: 3px; }
+.receipt-warnings li::marker { color: var(--amber-8); }
+.receipt-copy {
+  justify-content: flex-end;
+  min-height: 36px;
+  width: 36px;
+  color: var(--muted);
+}
+.receipt-copy svg { width: 15px; height: 15px; }
+.receipt-ocr > summary { min-height: 48px; }
+.receipt-ocr > summary > small { margin-inline-start: auto; }
+.receipt-ocr[open] { padding-bottom: 8px; }
+.receipt-ocr > .evidence-hint { margin: 0; }
+.receipt-ocr-content {
+  display: grid;
+  grid-template: "text copy" auto / minmax(0, 1fr) 44px;
+  align-items: start;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--ink-1);
+}
+.receipt-ocr-content > .receipt-copy {
+  grid-area: copy;
+  justify-self: center;
+  justify-content: center;
+  margin-block-start: 5px;
+}
 .receipt-delete { padding-inline: 0; color: var(--rose-8); font-size: var(--fs-xs); }
 .receipt-delete:hover { text-decoration: underline; }
 .receipt-danger-zone:has(.evidence-delete-confirm) { padding-top: 12px; }
@@ -7403,7 +7442,7 @@ svg.category-symbol {
 .receipt-viewer.is-zoomed img { max-width: none; max-height: none; min-width: 100%; cursor: zoom-out; }
 
 @media (prefers-reduced-motion: no-preference) {
-  .receipt-viewer[open], .receipt-disclosure[open] > :is(.receipt-diagnostics, .ocr-text) {
+  .receipt-viewer[open], .receipt-disclosure[open] > :is(.receipt-diagnostics, .receipt-ocr-content) {
     animation: receiptAppear var(--dur-2) var(--ease-out);
   }
   @keyframes receiptAppear {
