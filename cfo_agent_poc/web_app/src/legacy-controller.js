@@ -1848,16 +1848,21 @@ function receiptSummary(tx, edited = []) {
       ${figure}
       ${refund ? '<small>已全额退款</small>' : ""}${correctionMark(marks.has("amount") || marks.has("direction"))}
     </div>
-    <div class="receipt-time">
+    <div class="receipt-time${stamp ? "" : " is-missing"}">
       ${ph("calendar-dots")}
-      ${stamp ? `<time datetime="${stamp}"><span>${date}</span> <span>${clock}</span></time>` : "交易时间待补"}
+      ${stamp ? `<time datetime="${stamp}"><span>${date}</span><span>${clock}</span></time>` : "<span>交易时间待补</span>"}
       ${correctionMark(marks.has("paid_at"))}
     </div>`;
 }
 
-function receiptRow(label, value, { edited = false, icon = "", action = "" } = {}) {
+function receiptRow(label, value, { edited = false, icon = "", action = "", numeric = false, code = false } = {}) {
   const missing = value == null || value === "";
-  return `<div class="receipt-row"><dt>${label}</dt><dd${missing ? ' class="is-missing"' : ""}>${icon}<span>${missing ? "未识别" : escapeHtml(value)}</span>${correctionMark(edited)}${action}</dd></div>`;
+  const classes = [
+    missing ? "is-missing" : "",
+    numeric ? "is-numeric" : "",
+    code ? "is-code" : "",
+  ].filter(Boolean).join(" ");
+  return `<div class="receipt-row"><dt>${label}</dt><dd${classes ? ` class="${classes}"` : ""}>${icon}<span>${missing ? "未识别" : escapeHtml(value)}</span>${correctionMark(edited)}${action}</dd></div>`;
 }
 
 /* --------------------- 解析字段的人工兜底编辑 --------------------- */
@@ -1867,14 +1872,21 @@ const EVIDENCE_EDIT_FIELDS = [
   { name: "amount", label: "金额", type: "number", attrs: 'step="0.01" min="0.01" inputmode="decimal" required' },
   // 收支方向不单独占一格，嵌在金额那一格里（amountDirectionControl）；留在这张表里是为了随表单一起提交、存草稿。
   { name: "direction", label: "收支方向", type: "direction", embedded: true },
+  { name: "merchant", label: "商户", type: "text", attrs: 'maxlength="60" placeholder="未识别"' },
   // step=1 保留秒：不带秒的话，光打开再保存就会把秒抹成 00，被记成一次「校正」。
   { name: "paid_at", label: "交易时间", type: "datetime-local", attrs: 'step="1" required' },
   { name: "category", label: "分类", type: "select" },
   { name: "thing", label: "消费内容", type: "text", attrs: 'maxlength="40" placeholder="未识别"' },
-  { name: "merchant", label: "商户", type: "text", attrs: 'maxlength="60" placeholder="未识别"' },
   { name: "payment_app", label: "支付渠道", type: "select" },
   { name: "payment_method", label: "支付方式", type: "text", attrs: 'maxlength="30" placeholder="未识别"' },
-  { name: "card_last4", label: "卡片尾号", type: "text", attrs: 'maxlength="4" inputmode="numeric" placeholder="4 位数字"' },
+  { name: "card_last4", label: "卡片尾号", type: "text", attrs: 'maxlength="4" inputmode="numeric" placeholder="4 位数字"', numeric: true },
+];
+
+/** 按业务语义分层：交易核心（与顶部摘要联动）→ 消费归属 → 支付信息。 */
+const EVIDENCE_EDIT_GROUPS = [
+  { title: "交易核心", fields: ["amount", "merchant", "paid_at"] },
+  { title: "消费归属", fields: ["category", "thing"] },
+  { title: "支付信息", fields: ["payment_app", "payment_method", "card_last4"] },
 ];
 
 /** datetime-local 只认 `YYYY-MM-DDTHH:mm`，且必须是本地时间，不能直接塞 ISO 串。 */
@@ -1904,17 +1916,24 @@ function evidenceEditControl(field, tx) {
       .join("");
     return `<div class="receipt-select">
       <select id="${id}" name="${field.name}"><option value="">未识别</option>${list}</select>
-      ${ph("caret-down")}
+      ${ph("caret-down", "receipt-field-icon")}
     </div>`;
   }
   const value = evidenceFieldDraftValue(field, tx);
-  return `<input id="${id}" name="${field.name}" type="${field.type}" value="${escapeHtml(String(value))}" ${field.attrs || ""} />`;
+  if (field.type === "datetime-local") {
+    return `<div class="receipt-datetime">
+      <input id="${id}" name="${field.name}" type="datetime-local" value="${escapeHtml(String(value))}" ${field.attrs || ""} />
+      ${ph("calendar-dots", "receipt-field-icon")}
+    </div>`;
+  }
+  const classAttr = field.numeric ? ' class="is-numeric"' : "";
+  return `<input id="${id}" name="${field.name}" type="${field.type}"${classAttr} value="${escapeHtml(String(value))}" ${field.attrs || ""} />`;
 }
 
 const DIRECTION_LABELS = { outflow: "支出", inflow: "收入" };
 
 /**
- * 金额格：左边「支出/收入」分段，右边带符号前缀的金额，共用一个外框，读起来是「方向 + 金额」一个整体。
+ * 金额格：左侧带符号前缀的金额与其它字段严格左对齐，右侧紧凑「支出/收入」分段与其它尾部控件对齐。
  * 符号 −¥ / +¥ 由 CSS 按选中的 radio 切换，不用另写监听。
  */
 function amountDirectionControl(tx) {
@@ -1923,6 +1942,10 @@ function amountDirectionControl(tx) {
   const direction = evidenceFieldDraftValue(directionField, tx);
   return `
     <span class="amount-field">
+      <span class="amount-input">
+        <span class="amount-sign" aria-hidden="true"></span>
+        ${evidenceEditControl({ ...amountField, attrs: `${amountField.attrs} aria-label="金额"` }, tx)}
+      </span>
       <span class="amount-direction" role="radiogroup" aria-label="收支方向">
         ${Object.entries(DIRECTION_LABELS).map(([value, label]) => `
           <label class="amount-direction-option">
@@ -1930,10 +1953,6 @@ function amountDirectionControl(tx) {
             <span>${label}</span>
           </label>
         `).join("")}
-      </span>
-      <span class="amount-input">
-        <span class="amount-sign" aria-hidden="true"></span>
-        ${evidenceEditControl({ ...amountField, attrs: `${amountField.attrs} aria-label="金额"` }, tx)}
       </span>
     </span>
   `;
@@ -1959,8 +1978,9 @@ function categoryPickerTrigger(currentId) {
   return `
     <input type="hidden" name="category" value="${escapeHtml(currentId || "uncategorized")}" />
     <button type="button" id="evidenceEdit_category" class="category-picker-trigger" data-evidence-category-trigger>
-      <span style="color:${categoryColor(currentId)}">${categoryIcon(cat?.icon_key)}</span><span class="category-picker-trigger-label">${escapeHtml(label)}</span>
-      ${ph("caret-down", "category-picker-trigger-caret")}
+      <i class="receipt-category" style="--category-color:${categoryColor(currentId)}">${categoryIcon(cat?.icon_key)}</i>
+      <span class="category-picker-trigger-label">${escapeHtml(label)}</span>
+      ${ph("caret-down", "receipt-field-icon")}
     </button>
   `;
 }
@@ -2000,13 +2020,23 @@ function parsedFieldsSection(payload, editing) {
     const category = categoryById(tx.category);
     const icon = `<i class="receipt-category" style="--category-color:${categoryColor(tx.category)}">${categoryIcon(category?.icon_key)}</i>`;
     return `
-      <dl class="receipt-attributes">
-        ${receiptRow("分类", categoryLabel(tx.category), { icon, edited: edited.has("category") })}
-        ${receiptRow("消费内容", tx.thing || tx.product, { edited: edited.has("thing") })}
-        ${receiptRow("支付渠道", tx.payment_app && paymentLabel(tx.payment_app), { edited: edited.has("payment_app") })}
-        ${receiptRow("支付方式", tx.payment_method, { edited: edited.has("payment_method") })}
-        ${receiptRow("卡片尾号", tx.card_last4 && `•••• ${tx.card_last4}`, { edited: edited.has("card_last4") })}
-      </dl>`;
+      <div class="receipt-sections">
+        <section class="receipt-section" aria-label="消费归属">
+          <h3 class="receipt-section-title">消费归属</h3>
+          <dl class="receipt-attributes">
+            ${receiptRow("分类", categoryLabel(tx.category), { icon, edited: edited.has("category") })}
+            ${receiptRow("消费内容", tx.thing || tx.product, { edited: edited.has("thing") })}
+          </dl>
+        </section>
+        <section class="receipt-section" aria-label="支付信息">
+          <h3 class="receipt-section-title">支付信息</h3>
+          <dl class="receipt-attributes">
+            ${receiptRow("支付渠道", tx.payment_app && paymentLabel(tx.payment_app), { edited: edited.has("payment_app") })}
+            ${receiptRow("支付方式", tx.payment_method, { edited: edited.has("payment_method") })}
+            ${receiptRow("卡片尾号", tx.card_last4 && `•••• ${tx.card_last4}`, { edited: edited.has("card_last4"), numeric: true })}
+          </dl>
+        </section>
+      </div>`;
   }
 
   const draftCategory = state.evidenceDraftCategory ?? tx.category ?? "uncategorized";
@@ -2017,21 +2047,32 @@ function parsedFieldsSection(payload, editing) {
 
   return `
     <form id="evidenceForm" class="evidence-edit-form" data-evidence-form novalidate>
-      <div class="evidence-grid is-editing">
-        ${EVIDENCE_EDIT_FIELDS.filter((field) => !field.embedded).map((field) => field.name === "amount"
-          // 金额格里还套着「支出/收入」两个 label，外层不能再是 label（label 不能嵌套），改用 div
-          ? `
-            <div class="evidence-field">
-              <span>${escapeHtml(field.label)}</span>
-              ${amountDirectionControl(tx)}
+      <div class="evidence-grid is-editing receipt-sections">
+        ${EVIDENCE_EDIT_GROUPS.map((group) => `
+          <section class="receipt-section" aria-label="${escapeHtml(group.title)}">
+            <h3 class="receipt-section-title">${escapeHtml(group.title)}</h3>
+            <div class="receipt-edit-card">
+              ${group.fields.map((fieldName) => {
+                const field = EVIDENCE_EDIT_FIELDS.find((item) => item.name === fieldName);
+                if (field.name === "amount") {
+                  // 金额格里还套着「支出/收入」两个 label，外层不能再是 label（label 不能嵌套），改用 div
+                  return `
+                    <div class="evidence-field is-amount">
+                      <span class="evidence-field-label">${escapeHtml(field.label)}</span>
+                      ${amountDirectionControl(tx)}
+                    </div>
+                  `;
+                }
+                return `
+                  <div class="evidence-field">
+                    <label class="evidence-field-label" for="evidenceEdit_${field.name}">${escapeHtml(field.label)}</label>
+                    ${field.name === "category" ? categoryPickerTrigger(draftCategory) : evidenceEditControl(field, tx)}
+                  </div>
+                `;
+              }).join("")}
             </div>
-          `
-          : `
-            <div class="evidence-field">
-              <label for="evidenceEdit_${field.name}">${escapeHtml(field.label)}</label>
-              ${field.name === "category" ? categoryPickerTrigger(draftCategory) : evidenceEditControl(field, tx)}
-            </div>
-          `).join("")}
+          </section>
+        `).join("")}
       </div>
       <p class="evidence-edit-error" data-evidence-error role="alert" hidden></p>
     </form>
@@ -3796,10 +3837,10 @@ function evidenceDiagnosticsSection(payload, editing) {
       </summary>
       <div class="receipt-diagnostics">
         <dl>
-          ${receiptRow("OCR 解析可信度", confidence(tx.confidence))}
+          ${receiptRow("OCR 解析可信度", confidence(tx.confidence), { numeric: true })}
           ${receiptRow("分类来源", evidenceSourceLabel(tx.classification_source))}
-          ${receiptRow("分类可信度", Number(tx.classification_confidence) > 0 ? confidence(tx.classification_confidence) : "未提供")}
-          ${receiptRow("交易编号", tx.transaction_uid, { action: tx.transaction_uid ? copy("uid", "复制交易编号") : "" })}
+          ${receiptRow("分类可信度", Number(tx.classification_confidence) > 0 ? confidence(tx.classification_confidence) : "未提供", { numeric: true })}
+          ${receiptRow("交易编号", tx.transaction_uid, { action: tx.transaction_uid ? copy("uid", "复制交易编号") : "", code: true })}
         </dl>
         ${uniqueWarnings.length ? `
           <div class="receipt-warnings">
@@ -3826,7 +3867,10 @@ function receiptSource(payload, { classificationPending, editing }) {
   const image = `<img src="${url}" alt="${escapeHtml(tx.merchant || "交易")}的原始账单截图" />`;
   const aside = url ? `<aside class="receipt-source"><div class="receipt-source-head">${title}</div>
     <button type="button" data-receipt-open aria-label="查看原始账单大图">${image}<span>${ph("corners-out")}查看原图</span></button></aside>` : "";
-  const entry = url ? `<button type="button" class="receipt-source-entry" data-receipt-open>${image}<span>${title}</span>${ph("caret-right")}</button>` : "";
+  const entrySub = classificationPending
+    ? '<small class="receipt-status">等待分类</small>'
+    : '<small class="receipt-source-sub">点击查看原图核对</small>';
+  const entry = url ? `<button type="button" class="receipt-source-entry" data-receipt-open>${image}<span class="receipt-source-meta"><span class="receipt-source-title">原始账单</span>${entrySub}</span>${ph("caret-right", "receipt-entry-caret")}</button>` : "";
   const ocrHint = payload.ocr_text
     ? `<span data-evidence-ocr-hint${editing ? " hidden" : ""}>，可展开识别依据查看 OCR 原文</span>`
     : "";
@@ -3858,12 +3902,17 @@ function renderEvidence(payload, { editing = false } = {}) {
   const content = $("evidenceContent");
   content.classList.toggle("has-receipt", Boolean(source.aside));
   content.innerHTML = `${source.aside}
-    <div class="receipt-scroll" data-lenis-prevent>
+    <div class="receipt-scroll${editing ? " is-editing" : ""}" data-lenis-prevent>
       <section class="receipt-summary" aria-label="交易摘要">${receiptSummary(tx, payload.edited_fields)}</section>
       ${missing.length ? `<div class="evidence-correction-note" role="status"><strong>待订正 · 暂未计入消费统计</strong><span>请补全${escapeHtml(missing.map((field) => CORRECTION_FIELD_LABELS[field] || field).join("、"))}。</span></div>` : ""}
-      ${source.entry}
+      <div class="receipt-source-slot" data-source-slot>${editing ? source.entry : ""}</div>
       <section data-parsed-host aria-label="交易字段">${parsedFieldsSection(payload, editing)}</section>
-      ${source.empty}${evidenceDiagnosticsSection(payload, editing)}
+      <section class="receipt-section receipt-evidence-section" data-evidence-trace${editing ? " hidden" : ""} aria-label="凭证与溯源">
+        <h3 class="receipt-section-title">凭证与溯源</h3>
+        <div class="receipt-trace-card">
+          ${editing ? "" : source.entry}${source.empty}${evidenceDiagnosticsSection(payload, editing)}
+        </div>
+      </section>
       <div class="receipt-danger-zone"${editing || payload.editable === false ? " hidden" : ""}>${evidenceDeleteSection(payload)}</div>
     </div>`;
   updateReceiptBar();
@@ -3883,7 +3932,18 @@ function setEvidenceEditing(editing) {
   state.evidenceDraftCategory = editing ? state.evidencePayload.transaction.category ?? "uncategorized" : null;
   state.evidenceDraftFields = null;
   const content = $("evidenceContent");
-  content.querySelector("[data-evidence-diagnostics]").hidden = editing;
+  const scroll = content.querySelector(".receipt-scroll");
+  scroll.classList.toggle("is-editing", editing);
+  scroll.classList.remove("is-picking");
+  const entry = content.querySelector(".receipt-source-entry");
+  if (entry) {
+    if (editing) content.querySelector("[data-source-slot]")?.append(entry);
+    else content.querySelector(".receipt-trace-card")?.prepend(entry);
+  }
+  const trace = content.querySelector("[data-evidence-trace]");
+  if (trace) trace.hidden = editing;
+  const diagnostics = content.querySelector("[data-evidence-diagnostics]");
+  if (diagnostics) diagnostics.hidden = editing;
   const ocrHint = content.querySelector("[data-evidence-ocr-hint]");
   if (ocrHint) ocrHint.hidden = editing;
   content.querySelector(".receipt-danger-zone").hidden = editing;
@@ -3891,12 +3951,15 @@ function setEvidenceEditing(editing) {
   content.querySelector("[data-parsed-host]").innerHTML = parsedFieldsSection(state.evidencePayload, editing);
   updateReceiptBar();
   updateReceiptSummary();
-  content.querySelector(".receipt-scroll").scrollTop = 0;
+  scroll.scrollTop = 0;
   $("evidenceDrawer").querySelector(editing ? "[data-evidence-cancel]" : "[data-evidence-edit]").focus({ preventScroll: true });
 }
 
 function rerenderEvidenceEditView() {
-  $("evidenceContent").querySelector("[data-parsed-host]").innerHTML = parsedFieldsSection(state.evidencePayload, true);
+  const content = $("evidenceContent");
+  const scroll = content.querySelector(".receipt-scroll");
+  scroll?.classList.toggle("is-picking", Boolean(state.evidenceCategoryPickerOpen));
+  content.querySelector("[data-parsed-host]").innerHTML = parsedFieldsSection(state.evidencePayload, true);
   updateReceiptBar();
 }
 
@@ -6747,7 +6810,6 @@ function wireInteractions() {
   window.visualViewport?.addEventListener("resize", fitEvidenceViewport);
   window.visualViewport?.addEventListener("scroll", fitEvidenceViewport);
   const viewer = $("receiptViewer");
-  const viewerZoom = viewer.querySelector("[data-receipt-zoom]");
   evidenceDrawer.addEventListener("error", (event) => {
     if (!event.target.matches?.("[data-receipt-open] img")) return;
     const content = $("evidenceContent");
@@ -6766,21 +6828,12 @@ function wireInteractions() {
     if (receipt) {
       // 复用已加载的图片资源，浏览原图时保留表单和滚动位置。
       viewer.querySelector(".receipt-canvas").replaceChildren(receipt.querySelector("img").cloneNode());
-      viewer.classList.remove("is-zoomed");
-      viewerZoom.setAttribute("aria-pressed", "false");
-      viewerZoom.textContent = "放大";
       viewer.showModal();
       viewer.querySelector(".receipt-canvas").scrollTo(0, 0);
       return;
     }
     if (event.target.closest("[data-receipt-back]") || event.target === viewer) {
       viewer.close();
-      return;
-    }
-    if (event.target.closest("[data-receipt-zoom], .receipt-canvas img")) {
-      const zoomed = viewer.classList.toggle("is-zoomed");
-      viewerZoom.setAttribute("aria-pressed", String(zoomed));
-      viewerZoom.textContent = zoomed ? "适应屏幕" : "放大";
       return;
     }
     const copy = event.target.closest("[data-evidence-copy]");

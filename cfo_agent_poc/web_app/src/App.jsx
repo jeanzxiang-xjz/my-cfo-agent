@@ -1145,7 +1145,6 @@ function EvidenceDrawer() {
           <header className="receipt-bar">
             <button className="receipt-back" type="button" data-receipt-back aria-label="返回交易"><Ph name="caret-left" /></button>
             <h2 id="receiptViewerTitle">原始账单</h2>
-            <button className="receipt-action" type="button" data-receipt-zoom aria-pressed="false">放大</button>
           </header>
           <div className="receipt-canvas" data-lenis-prevent />
         </dialog>
