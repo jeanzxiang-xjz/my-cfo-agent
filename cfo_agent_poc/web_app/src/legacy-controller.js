@@ -2786,36 +2786,47 @@ function trendWeekStripHtml(item, stats) {
   const budget = state.budgets.day || 0;
   const days = Array.from({ length: 7 }, (_, index) => addDays(item.start, index));
   const peak = Math.max(0, ...days.map((day) => stats.days.get(dateKey(day))?.amount || 0));
+  const budgetText = formatMoneyShort(budget);
   return `
-    <div class="trend-week-strip" role="group" aria-label="${escapeHtml(trendPeriodName(item, "week"))}每日支出，方向键切换日期">
-      ${days.map((day) => {
-        const key = dateKey(day);
-        const entry = stats.days.get(key);
-        const amount = entry?.amount || 0;
-        const selected = key === state.trendDayKey;
-        const classes = ["trend-week-day"];
-        if (selected) classes.push("is-selected");
-        if (sameDay(day, today)) classes.push("is-today");
-        if (budget > 0 && amount > budget) classes.push("is-over");
-        const ratio = peak > 0 ? clamp(amount / peak, 0, 1) : 0;
-        return `
-          <button
-            class="${classes.join(" ")}"
-            type="button"
-            data-trend-day="${key}"
-            aria-pressed="${selected ? "true" : "false"}"
-            tabindex="${selected ? 0 : -1}"
-            aria-label="${escapeHtml(`星期${TREND_WEEKDAY_NAMES[day.getDay()]}，${trendDayAriaLabel(day, entry)}`)}"
-            ${day > today ? "disabled" : ""}
-          >
-            <span class="trend-week-name">周${TREND_WEEKDAY_NAMES[day.getDay()]}</span>
-            <span class="trend-week-date">${formatShortDate(day)}</span>
-            <span class="trend-week-bar" aria-hidden="true"><span style="--bar-ratio:${ratio.toFixed(4)}"></span></span>
-            <strong class="trend-week-amount">${entry ? escapeHtml(formatMoney(amount)) : "–"}</strong>
-            <small class="trend-week-count">${entry ? `${entry.count} 笔` : "无记录"}</small>
-          </button>
-        `;
-      }).join("")}
+    <div class="trend-week">
+      <div class="trend-week-strip" role="group" aria-label="${escapeHtml(trendPeriodName(item, "week"))}每日支出，方向键切换日期">
+        ${days.map((day) => {
+          const key = dateKey(day);
+          const entry = stats.days.get(key);
+          const amount = entry?.amount || 0;
+          const selected = key === state.trendDayKey;
+          const classes = ["trend-week-day"];
+          if (selected) classes.push("is-selected");
+          if (sameDay(day, today)) classes.push("is-today");
+          if (budget > 0 && amount > budget) classes.push("is-over");
+          const ratio = peak > 0 ? clamp(amount / peak, 0, 1) : 0;
+          return `
+            <button
+              class="${classes.join(" ")}"
+              type="button"
+              data-trend-day="${key}"
+              aria-pressed="${selected ? "true" : "false"}"
+              tabindex="${selected ? 0 : -1}"
+              aria-label="${escapeHtml(`星期${TREND_WEEKDAY_NAMES[day.getDay()]}，${trendDayAriaLabel(day, entry)}`)}"
+              ${day > today ? "disabled" : ""}
+            >
+              <span class="trend-week-name">周${TREND_WEEKDAY_NAMES[day.getDay()]}</span>
+              <span class="trend-week-date">${formatShortDate(day)}</span>
+              <span class="trend-week-bar" aria-hidden="true"><span style="--bar-ratio:${ratio.toFixed(4)}"></span></span>
+              <strong class="trend-week-amount">${entry ? escapeHtml(formatMoney(amount)) : "–"}</strong>
+              <small class="trend-week-count">${entry ? `${entry.count} 笔` : "无记录"}</small>
+            </button>
+          `;
+        }).join("")}
+      </div>
+      <div class="trend-cal-legend trend-week-legend">
+        ${budget > 0 ? `
+          <span class="trend-cal-budget">日预算 <strong>${escapeHtml(budgetText)}</strong></span>
+          <span class="is-week-ok"><i aria-hidden="true"></i>≤ ${escapeHtml(budgetText)} 预算内</span>
+          <span class="is-week-over"><i aria-hidden="true"></i>&gt; ${escapeHtml(budgetText)} 超预算</span>
+        ` : ""}
+        <span class="trend-cal-hint">点日期看当日明细</span>
+      </div>
     </div>
   `;
 }
@@ -3689,6 +3700,7 @@ function openModal(id) {
   transitionWatchers.get(shell)?.();
   modalReturnFocus.set(id, document.activeElement);
   modal.hidden = false;
+  fitOverlayViewport();
   syncModalPageLock();
   if (id === "trendModal") renderTrendModal();
   if (id === "budgetModal") renderBudgetForm();
@@ -3731,6 +3743,8 @@ function closeModal(id) {
   afterTransition(shell, () => {
     if (modal.classList.contains("modal-visible")) return;
     modal.hidden = true;
+    modal.style.removeProperty("--modal-view-height");
+    modal.style.removeProperty("--modal-view-top");
     syncModalPageLock();
   }, { fallback: 300 });
   modal.classList.remove("modal-visible");
@@ -4094,12 +4108,27 @@ async function deleteActiveTransaction() {
   }
 }
 
-function fitEvidenceViewport() {
-  const drawer = $("evidenceDrawer");
+function fitOverlayViewport() {
   const viewport = window.visualViewport;
-  if (drawer.hidden || !viewport || viewport.scale !== 1) return;
-  drawer.style.setProperty("--receipt-view-height", `${viewport.height}px`);
-  drawer.style.setProperty("--receipt-view-top", `${viewport.offsetTop}px`);
+  if (!viewport || Math.abs(viewport.scale - 1) > 0.01) return;
+  const height = `${viewport.height}px`;
+  const top = `${viewport.offsetTop}px`;
+
+  const drawer = $("evidenceDrawer");
+  if (drawer && !drawer.hidden) {
+    drawer.style.setProperty("--receipt-view-height", height);
+    drawer.style.setProperty("--receipt-view-top", top);
+  }
+
+  const modal = topmostOpenModal();
+  if (modal && !modal.hidden) {
+    modal.style.setProperty("--modal-view-height", height);
+    modal.style.setProperty("--modal-view-top", top);
+    const active = document.activeElement;
+    if (active && modal.contains(active) && active.matches?.("input, textarea, select")) {
+      active.scrollIntoView({ block: "nearest" });
+    }
+  }
 }
 
 async function openEvidence(transactionUid, opener = document.activeElement) {
@@ -4119,7 +4148,7 @@ async function openEvidence(transactionUid, opener = document.activeElement) {
   $("evidenceContent").classList.remove("has-receipt");
   $("evidenceContent").innerHTML = '<div class="evidence-loading" role="status">正在读取交易详情…</div>';
   drawer.hidden = false;
-  fitEvidenceViewport();
+  fitOverlayViewport();
   syncModalPageLock();
   requestAnimationFrame(() => {
     drawer.classList.add("drawer-visible");
@@ -6807,8 +6836,8 @@ function wireInteractions() {
   });
 
   const evidenceDrawer = $("evidenceDrawer");
-  window.visualViewport?.addEventListener("resize", fitEvidenceViewport);
-  window.visualViewport?.addEventListener("scroll", fitEvidenceViewport);
+  window.visualViewport?.addEventListener("resize", fitOverlayViewport);
+  window.visualViewport?.addEventListener("scroll", fitOverlayViewport);
   const viewer = $("receiptViewer");
   evidenceDrawer.addEventListener("error", (event) => {
     if (!event.target.matches?.("[data-receipt-open] img")) return;
@@ -7100,7 +7129,7 @@ function wireInteractions() {
     tooltip.style.visibility = "hidden";
 
     const tooltipRect = tooltip.getBoundingClientRect();
-    const gap = 12;
+    const gap = 16;
     const margin = 8;
     const pointerX = anchorRect.x - rect.left;
     const pointerY = anchorRect.y - rect.top;

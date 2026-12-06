@@ -4224,6 +4224,7 @@ body.modal-open {
 
 .modal-header {
   display: flex;
+  flex: none;
   align-items: flex-start;
   justify-content: space-between;
   gap: var(--sp-5);
@@ -5311,8 +5312,11 @@ svg.category-symbol {
   flex-direction: column;
   /* 撑满弹窗剩下的高度：窄屏整屏时，编辑区才吃得到那个 margin-top:auto 沉到底 */
   flex: 1;
+  min-height: 0;
   padding: var(--sp-2) var(--sp-6) var(--sp-6);
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
 }
 
 .prompt-demo-notice {
@@ -5602,22 +5606,26 @@ svg.category-symbol {
 }
 
 @media (max-width: 720px) {
-  /* 窄屏由通用规则接管成整屏卡片（.modal-shell 已经去边框去圆角），这里不要再
-     自己设宽高圆角去和它打架，只调内边距、列数和触摸目标。 */
+  /* 窄屏由通用规则接管成整屏卡片（.modal-shell 已经去边框去圆角），这里保留安全区与触控尺寸。 */
   .prompt-modal .modal-header {
-    padding: var(--sp-4);
+    padding: max(var(--sp-4), env(safe-area-inset-top)) max(var(--sp-4), env(safe-area-inset-right)) var(--sp-3) max(var(--sp-4), env(safe-area-inset-left));
   }
 
   .prompt-manager {
-    padding: var(--sp-1) var(--sp-4) var(--sp-4);
+    padding: var(--sp-1) max(var(--sp-4), env(safe-area-inset-right)) max(var(--sp-4), env(safe-area-inset-bottom)) max(var(--sp-4), env(safe-area-inset-left));
   }
 
   /* 整屏之后内容常常填不满：把编辑区顶到底部，它的底色就一直铺到屏幕下沿，
      而不是在半空中断成一条色带。 */
   .prompt-form {
-    margin: var(--sp-4) calc(var(--sp-4) * -1) calc(var(--sp-4) * -1);
+    margin: var(--sp-4) calc(max(var(--sp-4), env(safe-area-inset-right)) * -1) calc(max(var(--sp-4), env(safe-area-inset-bottom)) * -1) calc(max(var(--sp-4), env(safe-area-inset-left)) * -1);
     margin-top: auto;
-    padding: var(--sp-5) var(--sp-4) var(--sp-4);
+    padding: var(--sp-4) max(var(--sp-4), env(safe-area-inset-right)) max(var(--sp-4), env(safe-area-inset-bottom)) max(var(--sp-4), env(safe-area-inset-left));
+  }
+
+  .prompt-form input[type="text"] {
+    min-height: 44px;
+    font-size: 1rem; /* 16px: 阻止 iOS Safari/PWA 聚焦时自动放大视口 */
   }
 
   .prompt-form-grid {
@@ -8345,6 +8353,11 @@ svg.category-symbol {
 }
 
 /* — 一周消费：七张日卡，迷你柱按本周最高的那天归一 — */
+.trend-week {
+  display: grid;
+  gap: 8px;
+}
+
 .trend-week-strip {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
@@ -8362,6 +8375,10 @@ svg.category-symbol {
   background: var(--ink-2);
   font: inherit;
   transition: border-color var(--dur-2) var(--ease-out), background var(--dur-2) var(--ease-out);
+}
+
+.trend-week-day.is-over:not(.is-selected) {
+  border-color: color-mix(in srgb, var(--rose-6) 42%, var(--line));
 }
 
 .trend-week-day:not(:disabled):hover {
@@ -8424,6 +8441,16 @@ svg.category-symbol {
 
 .trend-week-day.is-over.is-selected .trend-week-bar span {
   background: var(--rose-8);
+}
+
+.trend-week-legend .is-week-ok i {
+  border-color: rgba(79, 197, 155, 0.55);
+  background: var(--jade-6);
+}
+
+.trend-week-legend .is-week-over i {
+  border-color: rgba(242, 154, 142, 0.55);
+  background: var(--rose-6);
 }
 
 .trend-week-amount {
@@ -8918,38 +8945,43 @@ svg.category-symbol {
   position: absolute;
   z-index: var(--z-raised);
   pointer-events: none;
-  min-width: 130px;
-  max-width: 230px;
-  padding: 9px 11px;
-  border: 1px solid var(--line-strong);
+  min-width: 112px;
+  max-width: 206px;
+  padding: 6px 10px;
+  border: 1px solid color-mix(in srgb, var(--ink-9) 24%, transparent);
   border-radius: var(--r-md);
-  background: var(--ink-3);
-  box-shadow: var(--shadow-3);
+  background: color-mix(in srgb, var(--ink-1) 44%, transparent);
+  backdrop-filter: blur(3px) saturate(110%);
+  -webkit-backdrop-filter: blur(3px) saturate(110%);
+  box-shadow: 0 4px 16px -6px rgba(3, 6, 5, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  text-shadow: 0 1px 3px rgba(4, 8, 7, 0.85);
 }
 
 .trend-tooltip strong {
   display: block;
-  color: var(--muted);
+  color: var(--ink-10);
   font-size: var(--fs-micro);
   font-weight: 500;
+  line-height: 1.3;
 }
 
 .trend-tooltip span {
   display: block;
-  margin-top: 3px;
+  margin-top: 2px;
   color: var(--text-strong);
-  font-size: var(--fs-md);
+  font-size: var(--fs-base);
   font-weight: 600;
+  line-height: 1.25;
 }
 
 .trend-tooltip-warning {
   display: block;
-  margin-top: 6px;
-  padding-top: 6px;
-  border-top: 1px solid var(--line);
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
   color: var(--amber-8);
   font-size: var(--fs-micro);
-  line-height: 1.5;
+  line-height: 1.4;
 }
 
 /* 分栏线挂在外层 .trend-aside 上，预算区和当日明细共用一条 */
@@ -10547,19 +10579,23 @@ svg.category-symbol {
   }
 
   .modal-backdrop {
+    inset-block-start: var(--modal-view-top, 0px);
+    bottom: auto;
+    height: var(--modal-view-height, 100dvh);
     padding: 0;
     place-items: stretch;
   }
 
   .modal-shell {
     width: 100%;
-    max-height: 100dvh;
+    height: var(--modal-view-height, 100dvh);
+    max-height: var(--modal-view-height, 100dvh);
     border: 0;
     border-radius: 0;
   }
 
   .profile-report-shell {
-    height: 100dvh;
+    height: var(--modal-view-height, 100dvh);
   }
 
   .profile-report-header {
@@ -10632,9 +10668,33 @@ svg.category-symbol {
     padding-top: max(var(--sp-5), env(safe-area-inset-top));
   }
 
+  .modal-close {
+    width: 38px;
+    height: 38px;
+  }
+
   .field {
     grid-template-columns: 1fr;
     gap: 6px;
+  }
+
+  .field-control {
+    height: 44px;
+  }
+
+  .field-control input,
+  .category-search input,
+  .category-name-field input,
+  .pagination-jump input {
+    font-size: 1rem; /* 16px: 全站移动端输入框避免触发 iOS 自动缩放 */
+  }
+
+  .category-name-field input {
+    min-height: 44px;
+  }
+
+  .pagination-jump input {
+    height: 34px;
   }
 
   .budget-actions {
@@ -10657,7 +10717,7 @@ svg.category-symbol {
 
 @media (max-width: 720px) {
   .category-modal {
-    height: 100dvh;
+    height: var(--modal-view-height, 100dvh);
     min-height: 0;
   }
 
@@ -10765,6 +10825,17 @@ svg.category-symbol {
 }
 
 /* ============================== 偏好适配 ============================== */
+
+@media (hover: none) and (pointer: coarse) {
+  /* 触屏设备（含 iPhone 横屏与 iPad）所有文本/数字/搜索/下拉控件保持 >=16px，避免 iOS WebKit 自动放大视口 */
+  .prompt-form input[type="text"],
+  .field-control input,
+  .category-search input,
+  .category-name-field input,
+  .pagination-jump input {
+    font-size: 1rem;
+  }
+}
 
 @media (prefers-reduced-motion: reduce) {
   html {
