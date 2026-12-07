@@ -3597,14 +3597,17 @@ svg.filter-more-caret {
   color: var(--jade-9);
 }
 
-/* — 更多分类弹层：图标瓷砖网格，展开时瓷砖依次浮现 — */
+/* — 更多分类弹层：顶部快捷搜索 + 可滚动图标瓷砖网格 — */
 .filter-popover {
   position: absolute;
   top: calc(100% + 8px);
   left: 0;
   z-index: var(--z-popover);
+  display: flex;
+  flex-direction: column;
   width: min(720px, 100%);
-  padding: var(--sp-5);
+  max-height: min(64dvh, 480px);
+  padding: var(--sp-4);
   border: 1px solid var(--line-strong);
   border-radius: var(--r-lg);
   background: var(--ink-2);
@@ -3629,18 +3632,120 @@ svg.filter-more-caret {
     visibility 0ms step-start;
 }
 
+.filter-popover-search {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  margin-bottom: var(--sp-3);
+  padding: 0 8px 0 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--ink-1);
+  transition: border-color var(--dur-2) var(--ease-out), box-shadow var(--dur-2) var(--ease-out);
+}
+
+.filter-popover-search:focus-within {
+  border-color: var(--jade-7);
+  box-shadow: 0 0 0 3px rgba(46, 158, 123, 0.12);
+}
+
+.filter-popover-search > svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  color: var(--muted-dim);
+}
+
+.filter-popover-search input {
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  background: none;
+  color: var(--text-strong);
+  font-size: var(--fs-xs);
+}
+
+.filter-popover-search input:focus,
+.filter-popover-search input:focus-visible {
+  outline: 0;
+  box-shadow: none;
+}
+
+.filter-popover-search input::placeholder {
+  color: var(--muted-dim);
+}
+
+.filter-popover-search input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.filter-popover-search-count {
+  flex: none;
+  color: var(--muted-dim);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.filter-popover-search-clear {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
+}
+
+.filter-popover-search-clear:hover {
+  background: var(--ink-3);
+  color: var(--text-strong);
+}
+
+.filter-popover-search-clear svg {
+  width: 13px;
+  height: 13px;
+}
+
+.filter-popover-search [hidden] {
+  display: none;
+}
+
+.filter-popover-body {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
 .filter-popover-section + .filter-popover-section {
-  margin-top: var(--sp-4);
-  padding-top: var(--sp-4);
+  margin-top: var(--sp-3);
+  padding-top: var(--sp-3);
   border-top: 1px solid var(--line);
 }
 
 .filter-popover-title {
-  margin-bottom: var(--sp-3);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: var(--sp-2);
   color: var(--muted-dim);
   font-size: var(--fs-micro);
   font-weight: 500;
   letter-spacing: 0.02em;
+}
+
+.filter-popover-title span {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
 .filter-popover-grid {
@@ -3680,6 +3785,11 @@ svg.filter-more-caret {
   animation-delay: calc(min(var(--i, 0), 12) * 16ms + 40ms);
 }
 
+/* 搜索实时过滤时直接落位，不重播入场动画避免闪烁。 */
+.filter-popover.is-searching .ledger-filter-chip {
+  animation: none;
+}
+
 @keyframes filterTileIn {
   from {
     opacity: 0;
@@ -3698,6 +3808,34 @@ svg.filter-more-caret {
   color: var(--muted-dim);
   font-size: var(--fs-xs);
   line-height: 34px;
+}
+
+.filter-popover-no-match {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px 10px;
+  padding: 18px 8px;
+  color: var(--muted-dim);
+  font-size: var(--fs-xs);
+}
+
+.filter-popover-reset {
+  padding: 2px 8px;
+  border: 1px solid var(--jade-line);
+  border-radius: var(--r-sm);
+  background: var(--jade-bg);
+  color: var(--jade-9);
+  font-size: var(--fs-micro);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
+}
+
+.filter-popover-reset:hover {
+  background: color-mix(in srgb, var(--jade-6) 28%, var(--jade-bg));
+  color: var(--text-strong);
 }
 
 .filter-popover-grid.is-disabled-categories .ledger-filter-chip:not(.active) {
@@ -5548,19 +5686,102 @@ svg.category-symbol {
   accent-color: var(--jade-6);
 }
 
-/* 预览把「跟随时段」这层机制显性化：勾上之后到底会发出哪一句。 */
+/* 预览把「跟随时段」拆成两层：上方轻巧分段标签呼应顶栏，下方直接给出实发整句。 */
 .prompt-preview {
-  padding: 9px 11px;
-  border-radius: var(--r-sm);
-  background: var(--ink-3);
+  display: grid;
+  gap: 0;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
+  border-radius: var(--r-md);
+  background: var(--ink-2);
   color: var(--muted);
   font-size: var(--fs-xs);
-  line-height: 1.5;
+  line-height: 1.55;
 }
 
-.prompt-preview em {
+.prompt-preview-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 52%, transparent);
+  background: color-mix(in srgb, var(--ink-3) 55%, var(--ink-2));
+}
+
+.prompt-preview-kicker {
+  color: var(--muted-dim);
+  font-size: var(--fs-micro);
+}
+
+.prompt-preview-chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.prompt-preview-chip {
+  padding: 1px 7px;
+  border: 1px solid transparent;
+  border-radius: var(--r-xs);
+  color: var(--muted-dim);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.prompt-preview-chip.is-active {
+  border-color: var(--jade-line);
+  background: var(--jade-bg);
   color: var(--jade-9);
+  font-weight: 500;
+}
+
+.prompt-preview-sentence {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  padding: 10px 12px;
+}
+
+.prompt-preview-tag {
+  flex: none;
+  color: var(--muted-dim);
+  font-size: var(--fs-micro);
+}
+
+.prompt-preview-text {
+  min-width: 0;
+  color: var(--text-strong);
+  font-size: var(--fs-sm);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.prompt-preview-prefix {
+  color: var(--jade-8);
+  padding-bottom: 1px;
+  border-bottom: 1px dashed color-mix(in srgb, var(--jade-7) 60%, transparent);
+}
+
+.prompt-preview-body {
+  color: var(--text-strong);
   font-style: normal;
+  font-weight: 500;
+}
+
+.prompt-preview-body.is-placeholder {
+  color: var(--muted-dim);
+  font-weight: 400;
+}
+
+.prompt-preview-fixed-note {
+  margin-inline-start: auto;
+  color: var(--muted-dim);
+  font-size: 11px;
 }
 
 .prompt-form-actions {
@@ -10685,8 +10906,13 @@ svg.category-symbol {
   .field-control input,
   .category-search input,
   .category-name-field input,
+  .filter-popover-search input,
   .pagination-jump input {
     font-size: 1rem; /* 16px: 全站移动端输入框避免触发 iOS 自动缩放 */
+  }
+
+  .filter-popover-search {
+    height: 40px;
   }
 
   .category-name-field input {
@@ -10832,6 +11058,7 @@ svg.category-symbol {
   .field-control input,
   .category-search input,
   .category-name-field input,
+  .filter-popover-search input,
   .pagination-jump input {
     font-size: 1rem;
   }

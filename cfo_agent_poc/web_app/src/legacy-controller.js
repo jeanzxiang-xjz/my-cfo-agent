@@ -179,6 +179,7 @@ let state = {
   filter: "all",
   merchantFocus: "",
   ledgerFilterExpanded: false,
+  ledgerFilterSearch: "",
   // 分类是从筛选栏以外选中的（支出去向、分析卡片、更多分类弹层）时，把它的胶囊临时提到「全部」后面：
   // 窄屏上筛选栏横向滚动，排在后面的胶囊会落在屏幕外，用户既看不到选中了谁，也没法再点一下取消。
   ledgerFilterPromoted: false,
@@ -1677,8 +1678,8 @@ function renderPromptManager() {
           </label>
           <label>
             <span>问题</span>
-            <input name="question" type="text" maxlength="60" value="${escapeHtml(draft.question)}" placeholder="在奶茶上花了多少？" ${full ? "disabled" : ""} />
-            <small>接在时间后面的半句，例如「在奶茶上花了多少？」</small>
+            <input name="question" type="text" maxlength="60" value="${escapeHtml(draft.question)}" placeholder="${draft.follow_period ? "在奶茶上花了多少？" : "最近三个月哪类开销涨得最快？"}" ${full ? "disabled" : ""} />
+            <small data-prompt-question-hint>${promptQuestionHintText(draft.follow_period)}</small>
           </label>
         </div>
         <div class="prompt-scope">
@@ -1686,7 +1687,7 @@ function renderPromptManager() {
             <input type="checkbox" name="follow_period" ${draft.follow_period ? "checked" : ""} ${full ? "disabled" : ""} />
             <span>跟随顶栏时段</span>
           </label>
-          <p class="prompt-preview">发送时会问：<em data-prompt-preview>${escapeHtml(promptPreviewText(draft))}</em></p>
+          <p class="prompt-preview" data-prompt-preview>${promptPreviewHtml(draft)}</p>
         </div>
         <div class="prompt-form-actions">
           <span id="promptSaveStatus" class="prompt-save-status is-${state.promptStatusKind}" ${state.promptStatus ? "" : "hidden"}>${escapeHtml(state.promptStatus)}</span>
@@ -1699,19 +1700,67 @@ function renderPromptManager() {
   `;
 }
 
-/** 预览就是把「跟随时段」这层机制显性化：勾上之后到底会问出什么，一眼看到。 */
-function promptPreviewText(draft) {
-  const question = String(draft.question || "").trim() || "…";
-  return draft.follow_period ? `${promptWhen()}${question}` : question;
+function promptQuestionHintText(followPeriod) {
+  return followPeriod
+    ? "接在时间后面的半句，例如「在奶茶上花了多少？」"
+    : "直接写完整问题，例如「最近三个月哪类开销涨得最快？」";
+}
+
+/** 预览把「跟随时段」这层机制拆成两层：上方列出顶栏时段并点亮当前项，下方直接给出带虚线下划线前缀的实发整句。 */
+function promptPreviewHtml(draft) {
+  const raw = String(draft.question || "").trim();
+  const hasQuestion = Boolean(raw);
+  const body = hasQuestion
+    ? `<em class="prompt-preview-body">${escapeHtml(raw)}</em>`
+    : `<em class="prompt-preview-body is-placeholder">${draft.follow_period ? "在奶茶上花了多少？" : "输入你想固定发送的完整问题"}</em>`;
+  if (!draft.follow_period) {
+    return `
+      <span class="prompt-preview-sentence is-fixed">
+        <span class="prompt-preview-tag">发送时会问</span>
+        <span class="prompt-preview-text">${body}</span>
+        <span class="prompt-preview-fixed-note">固定文案</span>
+      </span>
+    `;
+  }
+  const activePeriod = state.period;
+  const chips = [
+    { key: "today", label: "今日" },
+    { key: "week", label: "本周" },
+    { key: "month", label: "本月" },
+    { key: "all", label: "全部" },
+  ];
+  if (activePeriod === "custom" && state.customRange) {
+    chips.push({ key: "custom", label: customRangeLabel(state.customRange, { short: true }) });
+  }
+  const actualPrefix = promptWhen();
+  return `
+    <span class="prompt-preview-head">
+      <span class="prompt-preview-kicker">自动带入当前顶栏时段</span>
+      <span class="prompt-preview-chips" aria-hidden="true">
+        ${chips.map((chip) => `<span class="prompt-preview-chip${chip.key === activePeriod ? " is-active" : ""}">${escapeHtml(chip.label)}</span>`).join("")}
+      </span>
+    </span>
+    <span class="prompt-preview-sentence">
+      <span class="prompt-preview-tag">发送时会问</span>
+      <span class="prompt-preview-text"><span class="prompt-preview-prefix">${escapeHtml(actualPrefix)}</span>${body}</span>
+    </span>
+  `;
 }
 
 function syncPromptPreview(form) {
+  const follow = form.elements.follow_period.checked;
   const node = form.querySelector("[data-prompt-preview]");
-  if (!node) return;
-  node.textContent = promptPreviewText({
-    question: form.elements.question.value,
-    follow_period: form.elements.follow_period.checked,
-  });
+  if (node) {
+    node.innerHTML = promptPreviewHtml({
+      question: form.elements.question.value,
+      follow_period: follow,
+    });
+  }
+  const hint = form.querySelector("[data-prompt-question-hint]");
+  if (hint) hint.textContent = promptQuestionHintText(follow);
+  if (form.elements.question) {
+    form.elements.question.placeholder = follow ? "在奶茶上花了多少？" : "最近三个月哪类开销涨得最快？";
+  }
 }
 
 async function submitPromptForm(form) {
@@ -5244,7 +5293,7 @@ function highlightCompositionSegment(segKey = "") {
   });
 }
 
-function renderFilters() {
+function ledgerFilterCategoryGroups() {
   const referenced = new Set(state.transactions.map((tx) => tx.category || "uncategorized"));
   const primaryCategories = state.categories
     .filter((item) => item.is_enabled && item.is_primary)
@@ -5257,15 +5306,126 @@ function renderFilters() {
     .sort((a, b) => (a === "uncategorized") - (b === "uncategorized"));
   const disabledCategories = otherCategories.filter((category) => !categoryById(category)?.is_enabled);
   const enabledOtherCategories = otherCategories.filter((category) => categoryById(category)?.is_enabled);
-  const selectedIsExtra = state.filter !== "all" && otherCategories.includes(state.filter);
-  const promoted = state.ledgerFilterPromoted && state.filter !== "all" ? state.filter : "";
+  return { primaryCategories, otherCategories, enabledOtherCategories, disabledCategories };
+}
+
+function filterPopoverBodyHtml(groups, rawQuery = "") {
+  const query = String(rawQuery || "").trim().toLowerCase();
+  const matches = (categoryId) => {
+    if (!query) return true;
+    const label = categoryLabel(categoryId).toLowerCase();
+    return label.includes(query) || String(categoryId).toLowerCase().includes(query);
+  };
+  const primary = groups.primaryCategories.filter(matches);
+  const other = groups.enabledOtherCategories.filter(matches);
+  const disabled = groups.disabledCategories.filter(matches);
+  const total = primary.length + other.length + disabled.length;
+
   // 弹层瓷砖跨分组连续编号，依次入场才是一条连贯的波浪。
   let tileIndex = 0;
   const tiles = (categories) => categories.map((category) => filterButton(category, { index: tileIndex++ })).join("");
 
+  if (query) {
+    if (!total) {
+      return {
+        total: 0,
+        html: `
+          <div class="filter-popover-no-match">
+            <span>没有匹配「${escapeHtml(rawQuery.trim())}」的分类</span>
+            <button type="button" class="filter-popover-reset" data-filter-search-clear>清空搜索</button>
+          </div>
+        `,
+      };
+    }
+    const sections = [];
+    if (primary.length) {
+      sections.push(`
+        <div class="filter-popover-section">
+          <div class="filter-popover-title">常用分类<span>${primary.length}</span></div>
+          <div class="filter-popover-grid">${tiles(primary)}</div>
+        </div>
+      `);
+    }
+    if (other.length) {
+      sections.push(`
+        <div class="filter-popover-section">
+          <div class="filter-popover-title">其他分类<span>${other.length}</span></div>
+          <div class="filter-popover-grid">${tiles(other)}</div>
+        </div>
+      `);
+    }
+    if (disabled.length) {
+      sections.push(`
+        <div class="filter-popover-section">
+          <div class="filter-popover-title">历史分类<span>${disabled.length}</span></div>
+          <div class="filter-popover-grid is-disabled-categories">${tiles(disabled)}</div>
+        </div>
+      `);
+    }
+    return { total, html: sections.join("") };
+  }
+
+  return {
+    total,
+    html: `
+      <div class="filter-popover-section">
+        <div class="filter-popover-title">常用分类</div>
+        <div class="filter-popover-grid">
+          ${tiles(primary)}
+          ${primary.length ? "" : `<span class="filter-popover-empty">尚未设置常用分类</span>`}
+        </div>
+      </div>
+      <div class="filter-popover-section">
+        <div class="filter-popover-title">其他分类</div>
+        <div class="filter-popover-grid">
+          ${tiles(other)}
+          ${other.length ? "" : `<span class="filter-popover-empty">没有其他启用分类</span>`}
+        </div>
+      </div>
+      ${disabled.length ? `
+        <div class="filter-popover-section">
+          <div class="filter-popover-title">历史分类</div>
+          <div class="filter-popover-grid is-disabled-categories">
+            ${tiles(disabled)}
+          </div>
+        </div>
+      ` : ""}
+    `,
+  };
+}
+
+function updateFilterPopoverBody() {
+  const popover = $("filterBar")?.querySelector(".filter-popover");
+  if (!popover) return;
+  const body = popover.querySelector("[data-filter-popover-body]");
+  if (!body) return;
+  const query = state.ledgerFilterSearch;
+  const hasQuery = Boolean(query.trim());
+  const { total, html } = filterPopoverBodyHtml(ledgerFilterCategoryGroups(), query);
+  popover.classList.toggle("is-searching", hasQuery);
+  body.innerHTML = html;
+  const count = popover.querySelector("[data-filter-search-count]");
+  if (count) {
+    count.textContent = `${total} 个`;
+    count.hidden = !hasQuery;
+  }
+  const clear = popover.querySelector("[data-filter-search-clear]");
+  if (clear) clear.hidden = !query;
+}
+
+function renderFilters() {
+  const groups = ledgerFilterCategoryGroups();
+  const { primaryCategories, otherCategories } = groups;
+  const selectedIsExtra = state.filter !== "all" && otherCategories.includes(state.filter);
+  const promoted = state.ledgerFilterPromoted && state.filter !== "all" ? state.filter : "";
+
   const previous = captureFilterLayout();
   // 弹层先按「重建前」的开合状态画出来，再切到目标状态，收起 / 展开的过渡才播得出来。
   const shownOpen = previous ? previous.open : state.ledgerFilterExpanded;
+  if (!state.ledgerFilterExpanded) state.ledgerFilterSearch = "";
+  const query = state.ledgerFilterSearch;
+  const hasQuery = Boolean(query.trim());
+  const { total, html: popoverBodyHtml } = filterPopoverBodyHtml(groups, query);
   const moreCount = `+${otherCategories.length}`;
 
   $("filterBar").innerHTML = `
@@ -5293,29 +5453,29 @@ function renderFilters() {
         <span class="ledger-settings-tip" role="tooltip">分类管理 · 名称、图标与排序</span>
       </button>
     </div>
-      <div class="filter-popover${shownOpen ? " open" : ""}">
-        <div class="filter-popover-section">
-          <div class="filter-popover-title">常用分类</div>
-          <div class="filter-popover-grid">
-            ${tiles(primaryCategories)}
-            ${primaryCategories.length ? "" : `<span class="filter-popover-empty">尚未设置常用分类</span>`}
-          </div>
+      <div class="filter-popover${shownOpen ? " open" : ""}${hasQuery ? " is-searching" : ""}">
+        <div class="filter-popover-search">
+          ${ph("magnifying-glass")}
+          <input
+            type="search"
+            data-filter-search
+            value="${escapeHtml(query)}"
+            placeholder="搜索分类名称…"
+            aria-label="搜索分类"
+            autocomplete="off"
+          />
+          <span class="filter-popover-search-count" data-filter-search-count${hasQuery ? "" : " hidden"}>${total} 个</span>
+          <button
+            type="button"
+            class="filter-popover-search-clear"
+            data-filter-search-clear
+            aria-label="清空分类搜索"
+            ${query ? "" : "hidden"}
+          >${ph("x")}</button>
         </div>
-        <div class="filter-popover-section">
-          <div class="filter-popover-title">其他分类</div>
-          <div class="filter-popover-grid">
-            ${tiles(enabledOtherCategories)}
-            ${enabledOtherCategories.length ? "" : `<span class="filter-popover-empty">没有其他启用分类</span>`}
-          </div>
+        <div class="filter-popover-body" data-filter-popover-body>
+          ${popoverBodyHtml}
         </div>
-        ${disabledCategories.length ? `
-          <div class="filter-popover-section">
-            <div class="filter-popover-title">历史分类</div>
-            <div class="filter-popover-grid is-disabled-categories">
-              ${tiles(disabledCategories)}
-            </div>
-          </div>
-        ` : ""}
       </div>
   `;
   replayFilterLayout(previous);
@@ -5422,7 +5582,19 @@ function moveFilterThumb({ from = null } = {}) {
 function setFilterPopoverOpen(open) {
   state.ledgerFilterExpanded = open;
   const bar = $("filterBar");
-  bar?.querySelector(".filter-popover")?.classList.toggle("open", open);
+  const popover = bar?.querySelector(".filter-popover");
+  popover?.classList.toggle("open", open);
+  const searchInput = popover?.querySelector("[data-filter-search]");
+  if (!open) {
+    if (state.ledgerFilterSearch) {
+      state.ledgerFilterSearch = "";
+      if (searchInput) searchInput.value = "";
+      updateFilterPopoverBody();
+    }
+  } else if (searchInput && window.matchMedia?.("(hover: hover) and (pointer: fine)").matches) {
+    // 桌面端展开后可直接键入搜索；触屏设备不自动抢焦点，避免弹起软键盘遮挡分类网格。
+    requestAnimationFrame(() => searchInput.focus({ preventScroll: true }));
+  }
   const more = bar?.querySelector('[data-filter-action="toggle-more"]');
   if (!more) return;
   more.classList.toggle("active", open);
@@ -7507,9 +7679,46 @@ function wireInteractions() {
     if (!$("categoryStack").contains(event.relatedTarget)) highlightCompositionSegment();
   });
 
+  $("filterBar").addEventListener("input", (event) => {
+    const input = event.target.closest("[data-filter-search]");
+    if (!input) return;
+    state.ledgerFilterSearch = input.value;
+    updateFilterPopoverBody();
+  });
+
+  $("filterBar").addEventListener("keydown", (event) => {
+    const input = event.target.closest("[data-filter-search]");
+    if (!input) return;
+    if (event.key === "Escape" && input.value) {
+      event.preventDefault();
+      event.stopPropagation();
+      state.ledgerFilterSearch = "";
+      input.value = "";
+      updateFilterPopoverBody();
+      return;
+    }
+    if (event.key === "Enter" && input.value.trim()) {
+      const first = $("filterBar").querySelector(".filter-popover [data-filter]");
+      if (first) {
+        event.preventDefault();
+        first.click();
+      }
+    }
+  });
+
   $("filterBar").addEventListener("click", (event) => {
     const button = event.target.closest("button");
     if (!button) return;
+    if (button.hasAttribute("data-filter-search-clear")) {
+      state.ledgerFilterSearch = "";
+      const input = $("filterBar").querySelector("[data-filter-search]");
+      if (input) {
+        input.value = "";
+        input.focus({ preventScroll: true });
+      }
+      updateFilterPopoverBody();
+      return;
+    }
     if (button.hasAttribute("data-category-manage")) {
       setFilterPopoverOpen(false);
       openModal("categoryModal");
@@ -7535,6 +7744,7 @@ function wireInteractions() {
     // 筛选栏里直接点的胶囊本来就在视野内，不挪位置；从弹层选的可能排在屏幕外，提到前面。
     state.ledgerFilterPromoted = Boolean(button.closest(".filter-popover"));
     state.ledgerFilterExpanded = false;
+    state.ledgerFilterSearch = "";
     state.ledgerPage = 1;
     renderFilters();
     renderTransactions();
