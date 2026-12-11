@@ -170,16 +170,63 @@ class BillPersistenceTests(unittest.TestCase):
         conn.close()
         self.assertEqual(count, 0)
 
-    def test_manual_merchant_alias_applies_to_future_captures(self) -> None:
+    def test_dirty_merchant_alias_does_not_hijack_future_captures(self) -> None:
         conn = bill_store.connect()
-        self.assertTrue(bill_store.remember_merchant_alias(conn, alias="示例便利店", merchant="街角小卖部"))
-        self.assertFalse(bill_store.remember_merchant_alias(conn, alias="美团平台商户", merchant="小象超市"))
+        conn.execute(
+            """
+            insert into merchant_alias (alias_key, alias, merchant, updated_at)
+            values ('示例便利店', '示例便利店', '被污染的旧别名', '2026-10-01T00:00:00')
+            """
+        )
         conn.commit()
         conn.close()
 
         parsed = bill_store.store_bill_capture(LOCAL_BILL, source="test", source_hint="wechat")
 
-        self.assertEqual(parsed.merchant, "街角小卖部")
+        self.assertEqual(parsed.merchant, "示例便利店")
+
+    def test_platform_placeholders_and_labels_are_purged_and_queued_for_extraction(self) -> None:
+        conn = bill_store.connect()
+        conn.executemany(
+            """
+            insert into merchant_category_memory
+            (merchant_key, merchant, category, thing, confidence, source, updated_at)
+            values (?, ?, 'ecommerce', '网购', 0.9, 'local_rule', '2026-10-01')
+            """,
+            [
+                ("京东平台商户", "京东平台商户"),
+                ("抖音电商商家", "抖音电商商家"),
+                ("对方已收钱", "对方已收钱"),
+                ("335900", "3,359.00"),
+                ("本月已省", "本月已省"),
+            ],
+        )
+        conn.commit()
+        conn.close()
+
+        conn = bill_store.connect()
+        remaining = conn.execute("select count(*) from merchant_category_memory").fetchone()[0]
+        conn.close()
+        self.assertEqual(remaining, 0)
+
+        jd_bill = (
+            "账单详情\n京东平台商户\n-122.99\n已退款(¥49.36)>\n支付方式\n汉口银行储蓄卡(8106)\n"
+            "创建时间\n2026-12-11 21:21:06\n总订单编号\n3709447009436300\n"
+            "服务详情\n共2笔订单\n富光玻璃杯纯钛办公杯...\n共1件正在出库|订单编号:3709447009441193"
+        )
+        parsed = bill_store.store_bill_capture(jd_bill, source="test")
+        conn = self.connect()
+        row = conn.execute(
+            "select merchant, merchant_quality, extraction_status from transactions where transaction_uid = ?",
+            (parsed.transaction_uid,),
+        ).fetchone()
+        memory_count = conn.execute("select count(*) from merchant_category_memory").fetchone()[0]
+        conn.close()
+
+        self.assertEqual(row["merchant"], "京东平台商户")
+        self.assertEqual(row["merchant_quality"], "platform")
+        self.assertEqual(row["extraction_status"], "pending")
+        self.assertEqual(memory_count, 0)
 
     def test_low_quality_merchant_is_queued_for_model_extraction(self) -> None:
         bill = "账单详情\n淘\ntb**5\n-65.00\n交易成功\n支付时间\n2026-09-20 00:32:31\n订单号\n2026092000000000000000000001"

@@ -326,3 +326,24 @@ class ExtractionTests(unittest.TestCase):
                 enrich_pending_transactions(db_path, classifier=lambda items: [])
 
             self.assertEqual(self._row(db_path)["extraction_status"], "failed")
+
+    def test_unresolved_heuristic_merchant_is_not_saved_to_category_memory(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = Path(temp_dir) / "cfo.sqlite"
+            self._seed(db_path, merchant="某页面随机文案", quality="heuristic", thing=None, category_status="pending")
+
+            enrich_pending_transactions(
+                db_path,
+                classifier=lambda items: [{
+                    "item_id": 0,
+                    "category": "investment",
+                    "merchant": None,
+                    "thing": "理财",
+                    "confidence": 0.92,
+                    "reason": "理财页面",
+                }],
+            )
+            conn = sqlite3.connect(db_path)
+            memory_count = conn.execute("select count(*) from merchant_category_memory").fetchone()[0]
+            conn.close()
+            self.assertEqual(memory_count, 0)

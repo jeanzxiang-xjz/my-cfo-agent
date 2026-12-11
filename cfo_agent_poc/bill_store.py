@@ -98,14 +98,23 @@ FIELD_LABELS = [
     "收单机构",
     "清算机构",
     "收款方全称",
+    "收款方",
+    "收款人姓名",
+    "收款人",
+    "收款账号",
+    "收款银行",
+    "付款人",
+    "付款账号",
     "收款方备注",
     "转账说明",
     "支付方式",
     "下单平台",
     "消费类型",
     "订单号",
+    "总订单编号",
     "交易单号",
     "转账时间",
+    "收款时间",
     "转账单号",
     "商家订单号",
     "商户单号",
@@ -120,8 +129,8 @@ FIELD_LABELS = [
 ]
 
 
-# 微信扫个人收款码付的钱，账单上写的是「转账单号」
-TRANSACTION_ID_LABELS = ["交易单号", "订单号", "转账单号"]
+# 微信扫个人收款码付的钱写的是「转账单号」，京东账单详情写的是「总订单编号」
+TRANSACTION_ID_LABELS = ["交易单号", "订单号", "转账单号", "总订单编号"]
 
 PLATFORM_HINTS = ["美团", "京东", "淘宝", "天猫", "拼多多", "饿了么", "抖音", "小红书"]
 CATEGORY_RULES = [(category, thing, list(hints)) for category, thing, hints in LOCAL_CATEGORY_RULES]
@@ -323,6 +332,7 @@ PLATFORM_ENTITY_NAMES = {
     "美团", "美团平台商户", "美团外卖", "大众点评", "饿了么", "财付通", "支付宝", "微信支付",
 }
 PLATFORM_ENTITY_MARKERS = ("三快在线", "三快科技", "三快小额", "拉扎斯", "钱袋宝")
+PLATFORM_PLACEHOLDER_SUFFIX = re.compile(r"(?:平台商户|平台商家|电商商家|电商商户|平台收款)$")
 # 能当商户展示，但一个名字底下什么都卖，不能沉淀成「商户→分类」记忆。
 MULTI_CATEGORY_MERCHANTS = {"淘宝闪购", "闪购", "淘宝", "天猫", "京东", "拼多多", "抖音", "抖音商城", "美团闪购"}
 
@@ -351,7 +361,11 @@ def is_platform_entity(merchant: str | None) -> bool:
     key = normalize_merchant_key(merchant)
     if not key:
         return False
-    return key in PLATFORM_ENTITY_NAMES or any(marker in key for marker in PLATFORM_ENTITY_MARKERS)
+    return (
+        key in PLATFORM_ENTITY_NAMES
+        or any(marker in key for marker in PLATFORM_ENTITY_MARKERS)
+        or bool(PLATFORM_PLACEHOLDER_SUFFIX.search(key))
+    )
 
 
 def is_masked_merchant(merchant: str | None) -> bool:
@@ -360,9 +374,11 @@ def is_masked_merchant(merchant: str | None) -> bool:
 
 def is_stable_merchant(merchant: str | None) -> bool:
     key = normalize_merchant_key(merchant)
-    if not key or len(key) < 3:
+    if not key or len(key) < 3 or key.isdigit():
         return False
     if is_platform_entity(merchant) or is_masked_merchant(merchant) or key in MULTI_CATEGORY_MERCHANTS:
+        return False
+    if _is_field_label(merchant or "") or is_rejected_merchant_candidate(merchant or ""):
         return False
     compact = compact_text(merchant or "")
     return not any(marker in compact for marker in UNSTABLE_MERCHANT_MARKERS)
@@ -506,11 +522,6 @@ def apply_persisted_classification(
     apply_capture_overrides(parsed, overrides)
     if "merchant" in overrides:
         parsed.merchant_quality = "ok" if parsed.merchant else "missing"
-    else:
-        alias = lookup_merchant_alias(conn, parsed.merchant, parsed.merchant_legal)
-        if alias:
-            parsed.merchant = alias
-            parsed.merchant_quality = "ok"
 
     if "category" in overrides:
         parsed.category = overrides["category"] or "uncategorized"
@@ -552,7 +563,8 @@ def compact_text(text: str) -> str:
     return re.sub(r"\s+", "", text)
 
 
-SIGNED_AMOUNT_LINE = re.compile(r"(?m)^\s*([-+])\s*(\d+(?:\.\d{1,2})?)\s*$")
+_AMOUNT_DIGITS = r"(?:\d{1,3}(?:,\d{3})+|\d+)"
+SIGNED_AMOUNT_LINE = re.compile(rf"(?m)^\s*([-+])\s*({_AMOUNT_DIGITS}(?:\.\d{{1,2}})?)\s*$")
 
 
 def extract_amount_sign(text: str) -> str | None:
@@ -574,34 +586,38 @@ def extract_refunded_amount(text: str) -> float | None:
     return max(values) if values else None
 
 
+def _parse_money(raw: str) -> float:
+    return float(raw.replace(",", ""))
+
+
 def extract_amount(text: str) -> float | None:
     match = SIGNED_AMOUNT_LINE.search(text)
     if match:
-        return float(match.group(2))
+        return _parse_money(match.group(2))
 
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     for index, line in enumerate(lines):
-        match = re.fullmatch(r"[￥¥]?\s*(\d+\.\d{1,2})\s*(?:元)?", line)
+        match = re.fullmatch(rf"[￥¥]?\s*({_AMOUNT_DIGITS}\.\d{{1,2}})\s*(?:元)?", line)
         if not match:
             continue
 
         before = lines[max(0, index - 4):index]
         after = lines[index + 1:index + 4]
         has_bill_context = any("账单" in item or "详情" in item for item in before)
-        has_status_after = any(item in {"交易成功", "支付成功"} for item in after)
+        has_status_after = any(item in {"交易成功", "支付成功", "对方已收钱", "已收钱"} for item in after)
         has_payment_label_after = any(item in {"支付时间", "付款方式", "支付方式"} for item in after)
         if has_status_after or (has_bill_context and has_payment_label_after):
-            return float(match.group(1))
+            return _parse_money(match.group(1))
 
     compact = compact_text(text)
-    match = re.search(r"(?:实付金额|付款金额|支付金额|消费金额|订单金额|金额)[^0-9+-]{0,10}[-+￥¥]?(\d+(?:\.\d{1,2})?)", compact)
+    match = re.search(rf"(?:实付金额|付款金额|支付金额|消费金额|订单金额|金额)[^0-9+-]{{0,10}}[-+￥¥]?({_AMOUNT_DIGITS}(?:\.\d{{1,2}})?)", compact)
     if match:
-        return float(match.group(1))
+        return _parse_money(match.group(1))
 
-    match = re.search(r"[￥¥]\s*(\d+(?:\.\d{1,2})?)", text)
+    match = re.search(rf"[￥¥]\s*({_AMOUNT_DIGITS}(?:\.\d{{1,2}})?)", text)
     if not match:
         return None
-    return float(match.group(1))
+    return _parse_money(match.group(1))
 
 
 def extract_paid_at(text: str) -> str | None:
@@ -632,7 +648,7 @@ def extract_paid_at(text: str) -> str | None:
 
 
 def extract_status(text: str) -> str | None:
-    if "支付成功" in text or "交易成功" in text:
+    if "支付成功" in text or "交易成功" in text or "对方已收钱" in text or "已收钱" in text:
         return "paid"
     if "退款" in text or "已退" in text:
         return "refunded"
@@ -850,6 +866,16 @@ def clean_product(product: str | None) -> str | None:
     return product
 
 
+def _is_jd_bill_lines(compact_lines: list[str]) -> bool:
+    if not any(re.fullmatch(r".?账单详情", line) for line in compact_lines):
+        return False
+    return (
+        "总订单编号" in compact_lines
+        or "京东平台商户" in compact_lines
+        or any("京豆" in line for line in compact_lines)
+    )
+
+
 def detect_payment_app(text: str, source_hint: str | None = None) -> str | None:
     hint = (source_hint or "").lower()
     if "wechat" in hint or "微信" in text:
@@ -858,7 +884,8 @@ def detect_payment_app(text: str, source_hint: str | None = None) -> str | None:
         return "alipay"
     if "apple" in hint or "wallet" in hint:
         return "wallet"
-    if "账单详情" in text or ("订单号" in text and "清算机构" in text):
+    compact_lines = [compact_text(line) for line in text.splitlines() if line.strip()]
+    if ("账单详情" in text and not _is_jd_bill_lines(compact_lines)) or ("订单号" in text and "清算机构" in text):
         return "alipay"
     if "财付通" in text or "当前状态" in text:
         return "wechat"
@@ -876,14 +903,24 @@ def detect_platform(text: str, product: str | None) -> str | None:
     return None
 
 
-AMOUNT_LINE = re.compile(r"[-+￥¥]?\s*\d+\.\d{1,2}\s*(?:元)?")
+AMOUNT_LINE = re.compile(rf"[-+￥¥]?\s*{_AMOUNT_DIGITS}\.\d{{1,2}}\s*(?:元)?")
+PERCENT_LINE = re.compile(r"[-+]?\d+(?:\.\d+)?%")
+_COMPACT_FIELD_LABELS = {re.sub(r"\s+", "", label) for label in FIELD_LABELS}
+
+
+def _is_field_label(line: str) -> bool:
+    cleaned = compact_text(line).strip(":：>＞›〉")
+    return bool(cleaned) and cleaned in _COMPACT_FIELD_LABELS
+
 
 # 金额附近常见、但绝不是商户的行。回溯里被误选成商户的有：订单金额、优惠金额、
-# 关联记录、等待确认收货、自动扣款成功、支付有礼、x1。
+# 关联记录、等待确认收货、自动扣款成功、支付有礼、x1、对方已收钱、本月已省等。
 REJECTED_MERCHANT_LINE = re.compile(
     r"^(?:数量)?[xX×]\d+$|"
-    r"^(?:订单金额|优惠金额|订单原价|关联记录|查看关联记录|等待确认收货|等待对方确认收钱|自动扣款成功|"
+    r"^(?:订单金额|优惠金额|订单原价|关联记录|查看关联记录|等待确认收货|等待对方确认收钱|对方已收钱|已收钱|"
+    r"对方已退还|已退还|已全额退款|自动扣款成功|已更新|已完成|已取消|正在出库|"
     r"支付有礼.*|合计|商品总价|打包费|运费.*|交易成功|支付成功|订单状态|月付.*|管理免密支付|.*免密支付|"
+    r"本月已省.*|专属权益.*|已享.*优惠.*|理财资产.*|本月收支.*|办理信用卡.*|"
     r"进店.*|现在|外卖|小程序|服务|特价外卖团购|全部账单|收钱码收款|经营码交易)$|"
     r"会员专属|准时宝|赔付|预计送达|优惠券|领取.*积分"
 )
@@ -893,9 +930,12 @@ def is_rejected_merchant_candidate(line: str) -> bool:
     compact = compact_text(line)
     return (
         len(compact) < 2
+        or not re.search(r"[A-Za-z\u4e00-\u9fff]", compact)
+        or _is_field_label(line)
         or is_generic_merchant_label(line)
         or bool(REJECTED_MERCHANT_LINE.search(compact))
         or bool(AMOUNT_LINE.fullmatch(line.strip()))
+        or bool(PERCENT_LINE.fullmatch(compact))
         or bool(re.search(r"\d{1,2}:\d{2}", compact))
         # 「关注进度>>」「进入小程序＞」这类是按钮，不是店名
         or compact.endswith((">>", "＞＞", "》"))
@@ -911,15 +951,20 @@ def is_generic_merchant_label(line: str) -> bool:
 
 def score_header_merchant_candidates(text: str) -> tuple[str | None, list[str]]:
     lines = [line.strip() for line in text.splitlines() if line.strip()]
-    # 只锚定第一个金额（主金额）。以前每个金额都当锚点，「优惠金额 -1.73」
-    # 这类小字就会把旁边的标签拉进候选。
+    # 只锚定第一个金额（主金额）。金额下方的扫描一旦碰到「当前状态 / 支付时间」等
+    # 字段标签就立刻收口——标签下面是键值表正文（如「对方已收钱」），绝不是头部商户。
     amount_indexes = [index for index, line in enumerate(lines) if AMOUNT_LINE.fullmatch(line)][:1]
-    nearby_candidates = [
-        (amount_index, candidate_index, lines[candidate_index])
-        for amount_index in amount_indexes
-        for candidate_index in range(max(0, amount_index - 4), min(len(lines), amount_index + 5))
-        if candidate_index != amount_index
-    ]
+    nearby_candidates: list[tuple[int, int, str]] = []
+    for amount_index in amount_indexes:
+        below_stop = min(len(lines), amount_index + 5)
+        for idx in range(amount_index + 1, below_stop):
+            if _is_field_label(lines[idx]):
+                below_stop = idx
+                break
+        for candidate_index in range(max(0, amount_index - 4), below_stop):
+            if candidate_index != amount_index:
+                nearby_candidates.append((amount_index, candidate_index, lines[candidate_index]))
+
     occurrences = Counter(compact_text(candidate) for _, _, candidate in nearby_candidates)
     warnings: list[str] = []
     scored_candidates: list[tuple[int, str]] = []
@@ -934,15 +979,17 @@ def score_header_merchant_candidates(text: str) -> tuple[str | None, list[str]]:
         distance = abs(candidate_index - amount_index)
         score = (12 if candidate_index > amount_index else 9) - (2 * distance)
         score += 8 * (occurrences[compact] - 1)
+        if QR_PAYEE_PREFIX.search(compact):
+            score += 15
         if re.search(r"店|公司|商户|商行|体彩|便利|餐饮|个体工商户", candidate):
             score += 8
         if 2 <= len(compact) <= 60:
             score += 2
-        if candidate in FIELD_LABELS or is_generic_merchant_label(candidate):
+        if _is_field_label(candidate) or is_generic_merchant_label(candidate):
             score -= 100
-        elif REJECTED_MERCHANT_LINE.search(compact):
+        elif REJECTED_MERCHANT_LINE.search(compact) or PERCENT_LINE.fullmatch(compact):
             score -= 100
-        if re.fullmatch(r"[-+￥¥]?\s*\d+\.\d{1,2}\s*(?:元)?", candidate):
+        if AMOUNT_LINE.fullmatch(candidate) or not re.search(r"[A-Za-z\u4e00-\u9fff]", compact):
             score -= 100
         if re.search(r"\d{1,2}:\d{2}|[>＞]|[！!×]", candidate):
             score -= 50
@@ -971,13 +1018,13 @@ def detect_merchant_with_warnings(text: str, product: str | None, platform: str 
     if merchant_full and not is_platform_entity(merchant_full):
         return merchant_full, []
 
-    recipient = first_field(text, ["收款方全称", "收款方"])
+    recipient = first_field(text, ["收款方全称", "收款方", "收款人姓名"])
     if recipient:
         return recipient, []
 
     header_merchant, warnings = score_header_merchant_candidates(text)
     if not product:
-        return header_merchant or first_field(text, ["收款方全称", "收款方"]), warnings
+        return header_merchant or first_field(text, ["收款方全称", "收款方", "收款人姓名"]), warnings
 
     first_part = re.split(r"\s*-\s*", product, maxsplit=1)[0]
     first_part = re.sub(r"(App|小程序)$", "", first_part).strip()
@@ -1001,9 +1048,11 @@ def detect_merchant_with_warnings(text: str, product: str | None, platform: str 
 # 「消费详情」下面；微信沿用原来的金额邻近打分。
 
 LAYOUT_ALIPAY = "alipay_detail"
+LAYOUT_JD = "jd_detail"
 LAYOUT_WECHAT = "wechat_detail"
 LAYOUT_MEITUAN_MONTHLY = "meituan_monthly"
 LAYOUT_MEITUAN_ORDER = "meituan_order"
+LAYOUT_GENERIC = "generic"
 
 # 「粉大厨（猪肉粉.长沙店）-美团App-2606…」「聚味瞿记·龙虾堂-大众点评App-…」
 # 「徐记海鲜（麓谷店）外卖订单」（淘宝闪购）
@@ -1012,7 +1061,15 @@ PLATFORM_ORDER_STORE = re.compile(
     re.I,
 )
 GENERIC_PLATFORM_STORES = {"团购", "美团订单", "美团跑腿", "外卖", "外卖订单"}
-QR_PAYEE_PREFIX = re.compile(r"^(?:扫二维码付款|扫码付款|二维码付款)-?给")
+QR_PAYEE_PREFIX = re.compile(r"^(?:(?:扫二维码付款|扫码付款|二维码付款)-?给|转账-?转给)")
+_WECHAT_BILL_MARKERS = ("当前状态", "财付通", "微信支付", "微信转账", "交易单号", "转账单号", "经营单号", "二维码收款")
+
+
+def _is_wechat_bill_lines(compact_lines: list[str]) -> bool:
+    joined = "\n".join(compact_lines)
+    return any(marker in joined for marker in _WECHAT_BILL_MARKERS) or any(
+        QR_PAYEE_PREFIX.search(line) for line in compact_lines
+    )
 
 
 def detect_layout(lines: list[str]) -> str:
@@ -1021,9 +1078,13 @@ def detect_layout(lines: list[str]) -> str:
         return LAYOUT_MEITUAN_MONTHLY
     if any(line.startswith("进店") for line in compact_lines):
         return LAYOUT_MEITUAN_ORDER
+    if _is_jd_bill_lines(compact_lines):
+        return LAYOUT_JD
     if any(re.fullmatch(r".?账单详情", line) for line in compact_lines):
         return LAYOUT_ALIPAY
-    return LAYOUT_WECHAT
+    if _is_wechat_bill_lines(compact_lines):
+        return LAYOUT_WECHAT
+    return LAYOUT_GENERIC
 
 
 def strip_branch(name: str | None) -> str | None:
@@ -1150,10 +1211,10 @@ def resolve_merchant(
     platform: str | None,
 ) -> tuple[str | None, str | None, str, list[str]]:
     """返回 (展示商户, 工商名, 质量, 告警)。"""
-    legal = clean_merchant(first_field(text, ["商户全称", "收款方全称", "收款方"]))
+    legal = clean_merchant(first_field(text, ["商户全称", "收款方全称", "收款方", "收款人姓名"]))
     store = store_from_platform_product(product)
     warnings: list[str] = []
-    if layout == LAYOUT_ALIPAY:
+    if layout in {LAYOUT_ALIPAY, LAYOUT_JD}:
         ordered = [store, alipay_header_merchant(lines), legal]
     elif layout == LAYOUT_MEITUAN_MONTHLY:
         ordered = [store, meituan_monthly_header_merchant(lines)]
@@ -1164,10 +1225,46 @@ def resolve_merchant(
         ordered = [store, detected]
 
     present = [name for name in (clean_merchant(item) for item in ordered) if name]
-    # 按质量挑：真实店名 > 打码名（tb**5）> 平台主体（北京三快）。同档取靠前的。
+    # 按质量挑：真实店名 > 打码名（tb**5）> 平台主体（北京三快/京东平台商户）。同档取靠前的。
     rank = {"ok": 0, "masked": 1, "platform": 2}
     merchant = min(present, key=lambda name: rank[merchant_quality(name)]) if present else None
-    return merchant, legal, merchant_quality(merchant), warnings
+    quality = merchant_quality(merchant)
+    # 未知版式（非微信/支付宝/美团/京东）又没有任何结构化字段/商品说明兜底时，
+    # 金额附近打分选出的行只是弱猜测，标为 heuristic 交给后台模型结合全文复核。
+    if layout == LAYOUT_GENERIC and quality == "ok" and not store and not legal and not product:
+        quality = "heuristic"
+    return merchant, legal, quality, warnings
+
+
+def _extract_jd_items(lines: list[str]) -> list[str]:
+    start = _label_index(lines, r"服务详情")
+    if start is None:
+        return []
+    confirmed: list[str] = []
+    cancelled_fallback: list[str] = []
+    pending: str | None = None
+    for line in lines[start + 1 : min(len(lines), start + 15)]:
+        compact = compact_text(line)
+        if _is_field_label(line) or re.match(r"^(?:收起|展开|体验|其他服务|账单服务|交易服务|关联记录)", compact):
+            break
+        if re.fullmatch(r"共\d+笔订单", compact) or "调研问卷" in compact:
+            continue
+        if re.match(r"^共\d+件", compact):
+            if pending:
+                if "已取消" in compact or "已关闭" in compact:
+                    cancelled_fallback.append(pending)
+                else:
+                    confirmed.append(pending)
+                pending = None
+            continue
+        if is_rejected_merchant_candidate(line):
+            continue
+        if pending:
+            confirmed.append(pending)
+        pending = re.sub(r"(?:\.{2,}|…|⋯)$", "", line).strip() or None
+    if pending:
+        confirmed.append(pending)
+    return confirmed or cancelled_fallback[:1]
 
 
 def extract_items(lines: list[str], layout: str) -> str | None:
@@ -1182,6 +1279,8 @@ def extract_items(lines: list[str], layout: str) -> str | None:
                 if compact.startswith("查看") or re.fullmatch(r"[xX×]\d+|【.*】|[（(].*[)）]|[.>›。]*", compact):
                     continue
                 items.append(line)
+    elif layout == LAYOUT_JD:
+        items.extend(_extract_jd_items(lines))
     elif layout == LAYOUT_ALIPAY:
         # 淘宝/天猫：「交易详情」和「共N件」之间是商品标题，取汉字最多的那行
         start = _label_index(lines, r"交易详情")
@@ -1297,7 +1396,7 @@ def parse_bill_text(text: str, source: str = "ios_shortcut", source_hint: str | 
     # 按个人转账处理；否则留给模型结合截图判断。没配模型时不至于全掉进「未分类」。
     if (
         classification.status == "pending"
-        and re.search(r"(?:扫二维码付款|扫码付款|二维码付款)-?给", compact_text(text))
+        and re.search(r"(?:扫二维码付款|扫码付款|二维码付款)-?给|转账-?转给", compact_text(text))
         and not items
         and looks_like_person_name(merchant)
     ):
@@ -1521,7 +1620,11 @@ def store_bill_capture(
             extraction_status_for(parsed),
         ),
     )
-    if parsed.classification_status == "resolved" and parsed.classification_source == "local_rule":
+    if (
+        parsed.classification_status == "resolved"
+        and parsed.classification_source == "local_rule"
+        and parsed.merchant_quality == "ok"
+    ):
         remember_merchant_classification(
             conn,
             merchant=parsed.merchant,

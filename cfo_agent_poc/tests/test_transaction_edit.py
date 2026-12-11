@@ -255,6 +255,19 @@ class TransactionEditTests(unittest.TestCase):
         self.assertEqual(replayed.amount, 8.0, "没改过的字段应该还是 OCR 解析的结果")
         self.assertEqual(replayed.paid_at, "2026-07-12T10:20:30")
 
+    def test_editing_merchant_only_affects_current_bill_not_future_bills(self) -> None:
+        """手工订正单笔交易的商户，只写当前截图的 override，不沉淀全局别名污染后续同版式账单。"""
+        server.update_transaction_fields(self.uid, {"merchant": "街角小卖部"})
+
+        conn = sqlite3.connect(self.db_path)
+        alias_count = conn.execute("select count(*) from merchant_alias").fetchone()[0]
+        conn.close()
+        self.assertEqual(alias_count, 0)
+
+        next_bill = BILL.replace("4500000000000000000000000101", "4500000000000000000000000999")
+        next_parsed = bill_store.store_bill_capture(next_bill, source="test", source_hint="wechat")
+        self.assertEqual(next_parsed.merchant, "示例便利店")
+
 
 class ReviewClearsUnsureFlagTests(TransactionEditTests):
     """人工核对过的交易不该继续挂在「待核实」。

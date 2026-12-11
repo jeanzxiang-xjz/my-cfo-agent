@@ -447,8 +447,9 @@ def enrich_pending_transactions(
         )
         resolved += classified
         extracted += "merchant" in updates or "thing" in updates
-        # 只有高置信的分类结论才值得沉淀成商户记忆，存疑的不污染记忆表
-        if classified and confident:
+        # 只有高置信且商户身份确信的分类结论才值得沉淀成商户记忆，平台壳子与盲猜词不污染记忆表
+        effective_quality = updates.get("merchant_quality", row["merchant_quality"])
+        if classified and confident and effective_quality == "ok":
             remember_merchant_classification(
                 conn,
                 merchant=updates.get("merchant", row["merchant"]),

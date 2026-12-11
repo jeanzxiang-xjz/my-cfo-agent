@@ -196,6 +196,54 @@ class MerchantAndItemExtractionTests(unittest.TestCase):
         self.assertEqual(parsed.merchant, "张小明")
         self.assertEqual(parsed.category, "personal_transfer")
 
+    def test_wechat_direct_transfer_extracts_payee_instead_of_status_value(self) -> None:
+        bakery = parse_bill_text(
+            "20:25\nX\n卷往面包\n转账-转给巷往面包\n-37.00\n当前状态\n对方已收钱\n"
+            "转账说明\n微信转账\n转账时间\n2026年12月7日 20:15:48\n收款时间\n2026年12月7日 20:16:21\n"
+            "支付方式\n兴业银行储蓄卡(8015)\n转账单号\n10000500012026120707349232949\n93\n账单服务",
+        )
+        self.assertEqual(bakery.merchant, "巷往面包")
+        self.assertEqual(bakery.merchant_quality, "ok")
+        self.assertEqual(bakery.status, "paid")
+        self.assertEqual(bakery.category, "bakery")
+        self.assertEqual(bakery.transaction_id, "1000050001202612070734923294993")
+
+        person = parse_bill_text(
+            "转账-转给袁鑫\n-800.00\n当前状态\n对方已收钱\n转账说明\n微信转账\n转账时间\n2026年10月1日 17:11:58",
+        )
+        self.assertEqual(person.merchant, "袁鑫")
+        self.assertEqual(person.status, "paid")
+        self.assertEqual(person.category, "personal_transfer")
+
+    def test_jd_bill_detail_flags_platform_placeholder_and_extracts_active_item(self) -> None:
+        parsed = parse_bill_text(
+            "21:32\n<\n账单详情\n京东平台商户\n-122.99\n已退款(¥49.36)>\n"
+            "支付方式\n汉口银行储蓄卡(8106)>\n本单使用小额免密\n创建时间\n2026-12-11 21:21:06\n"
+            "总订单编号\n3709447009436300\n商户单号\n14084222612112121060290285711\n"
+            "服务详情\n共2笔订单\n富光玻璃杯纯钛办公杯男士双层高硼硅...\n调研问卷—×\n"
+            "共1件正在出库|订单编号:3709447009441193\n"
+            "富光银离子抗菌高硼硅玻璃杯大容量带...\n共1件|已取消|订单编号:3709447009446133\n收起\n领1000京豆>"
+        )
+        self.assertEqual(parsed.merchant, "京东平台商户")
+        self.assertEqual(parsed.merchant_quality, "platform")
+        self.assertIsNone(parsed.payment_app)
+        self.assertEqual(parsed.amount, 73.63)
+        self.assertEqual(parsed.status, "partially_refunded")
+        self.assertEqual(parsed.transaction_id, "3709447009436300")
+        self.assertEqual(parsed.items, "富光玻璃杯纯钛办公杯男士双层高硼硅")
+        self.assertEqual(parsed.thing, "富光玻璃杯纯钛办公杯男士双层高硼硅")
+
+    def test_comma_amounts_and_unknown_layout_guesses_are_handled_safely(self) -> None:
+        comma_bill = parse_bill_text(
+            "账单详情\n芈恋曲线凯德壹店\n-3,359.00\n交易成功\n支付时间\n2026-10-18 15:00:00",
+            source_hint="alipay",
+        )
+        self.assertEqual(comma_bill.amount, 3359.0)
+        self.assertEqual(comma_bill.merchant, "芈恋曲线凯德壹店")
+
+        unknown_page = parse_bill_text("东方某页面\n-100.00\n某未知摘要文本\n2026-11-01 10:00:00")
+        self.assertEqual(unknown_page.merchant_quality, "heuristic")
+
     def test_wechat_qr_transfer_uses_transfer_number_as_transaction_id(self) -> None:
         """扫个人收款码的账单写的是「转账单号」：认出来才能按单号去重，
         同一笔截两次不会记成两笔；支付方式也不该把后面的转账时间、单号吞进去。"""

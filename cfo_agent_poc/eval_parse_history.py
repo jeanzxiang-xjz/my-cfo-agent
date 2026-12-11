@@ -7,7 +7,7 @@ from __future__ import annotations
 里人工改过的 merchant / thing 对比，输出指标和逐条差异。
 
 --apply 时先备份，再把新解析出的 merchant / merchant_legal / platform / thing
-回填到没有人工校正的交易上，并用历史校正种下商户别名。分类不动。
+回填到没有人工校正的交易上。分类不动。
 """
 
 import argparse
@@ -119,19 +119,10 @@ def apply_backfill(conn: sqlite3.Connection) -> dict:
         join raw_bill_captures r on r.capture_hash = t.raw_capture_hash
         """
     ).fetchall()
-    updated = aliases = 0
+    updated = 0
     for row in rows:
         parsed = parse_bill_text(row["ocr_text"], source=row["source"], source_hint=row["payment_app"] or row["source"])
         overridden = _field_overrides(conn, row["raw_capture_hash"])
-
-        # 历史人工改过的商户，顺手种成别名：下次同一家店的新截图直接用人工名
-        if "merchant" in overridden:
-            golden = conn.execute(
-                "select value from transaction_overrides where raw_capture_hash = ? and field = 'merchant'",
-                (row["raw_capture_hash"],),
-            ).fetchone()[0]
-            for alias in (parsed.merchant, parsed.merchant_legal):
-                aliases += bill_store.remember_merchant_alias(conn, alias=alias, merchant=golden)
 
         assignments: dict[str, object] = {
             "merchant_legal": parsed.merchant_legal,
@@ -152,7 +143,7 @@ def apply_backfill(conn: sqlite3.Connection) -> dict:
             (*assignments.values(), row["transaction_uid"]),
         )
         updated += cursor.rowcount
-    return {"updated": updated, "aliases": aliases}
+    return {"updated": updated}
 
 
 def main() -> None:
