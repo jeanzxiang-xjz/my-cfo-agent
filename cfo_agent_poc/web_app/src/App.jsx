@@ -474,25 +474,74 @@ function OverviewHero() {
 
           <form id="chatForm" className="chat-form" noValidate>
             <label className="visually-hidden" htmlFor="chatInput">
-              向 CFO Agent 提问
+              向 CFO Agent 提问或一句话记账
             </label>
-            <div className="chat-input-row">
+            <div id="chatInputRow" className="chat-input-row">
+              <button
+                id="voiceRecordBtn"
+                className="chat-voice-btn"
+                type="button"
+                aria-label="语音记账或提问"
+                title="点击开始语音记账"
+              >
+                <Ph name="microphone" />
+              </button>
               <input
                 id="chatInput"
                 type="text"
                 autoComplete="off"
                 enterKeyHint="send"
                 maxLength={600}
-                placeholder="问点什么，比如「这周奶茶花了多少」"
+                placeholder="问点什么，或点麦克风说「午饭花了 32」"
                 aria-describedby="chatHint"
               />
               <button type="submit" className="chat-send" data-label-idle="发送" data-label-busy="生成中">
                 <span className="chat-send-text">发送</span>
                 <Ph name="arrow-right" />
               </button>
+
+              <div id="chatVoiceStage" className="chat-voice-stage" role="region" aria-label="语音录入" hidden>
+                <div className="voice-live-meta" aria-live="off">
+                  <span className="voice-live-dot" aria-hidden="true" />
+                  <span id="voiceTimer" className="voice-timer num">
+                    0:00
+                  </span>
+                </div>
+                <div className="voice-wave-track">
+                  <div id="voiceWave" className="voice-wave" aria-hidden="true">
+                    {Array.from({ length: 16 }, (_, idx) => (
+                      <span key={idx} className="voice-wave-bar" />
+                    ))}
+                  </div>
+                  <span id="voiceStatusText" className="voice-status-text" aria-live="polite">
+                    正在聆听，说完点完成
+                  </span>
+                </div>
+                <div className="voice-stage-actions">
+                  <button
+                    id="voiceCancelBtn"
+                    className="voice-cancel-btn"
+                    type="button"
+                    aria-label="取消录音"
+                    title="取消（Esc）"
+                  >
+                    <Ph name="x" />
+                  </button>
+                  <button
+                    id="voiceFinishBtn"
+                    className="voice-finish-btn"
+                    type="button"
+                    data-label-recording="完成"
+                    data-label-transcribing="识别中"
+                  >
+                    <Ph name="check" />
+                    <span className="voice-finish-text">完成</span>
+                  </button>
+                </div>
+              </div>
             </div>
             <p className="chat-hint" id="chatHint">
-              回车发送 · <kbd>/</kbd> 聚焦 · 数据仅来自本机账本
+              回车发送 · <kbd>/</kbd> 聚焦 · 点麦克风一句话记账
             </p>
           </form>
         </div>

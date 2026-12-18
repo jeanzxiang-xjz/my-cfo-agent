@@ -187,6 +187,10 @@ let state = {
   ledgerAmountSort: "date",
   chatHistory: [],
   chatBusy: false,
+  billDrafts: new Map(),
+  voiceActive: false,
+  voiceTranscribing: false,
+  voiceBackendStatus: null,
   captureBusy: false,
   capturePollTimer: 0,
   freshUploadToken: null,
@@ -1855,6 +1859,17 @@ function paymentLabel(app) {
   return paymentAppNames[app] || app || "未知渠道";
 }
 
+function channelSummary(tx) {
+  if (tx.source === "voice_chat") {
+    return tx.payment_app ? `${paymentLabel(tx.payment_app)} · 口述记账` : "口述记账";
+  }
+  if (tx.source === "chat_manual") {
+    return tx.payment_app ? `${paymentLabel(tx.payment_app)} · 对话记账` : "对话记账";
+  }
+  const method = tx.payment_method || "未知支付方式";
+  return `${paymentLabel(tx.payment_app)} · ${method}`;
+}
+
 function evidenceSourceLabel(value) {
   const labels = {
     rule: "规则分类",
@@ -1867,6 +1882,7 @@ function evidenceSourceLabel(value) {
     deepseek_low: "Agent 分类（低置信）",
     manual: "手动修正",
     manual_override: "手动修正",
+    oral_confirmed: "人工确认",
     unresolved: "待确认",
     legacy: "历史字段",
     none: "尚未分类",
@@ -3890,6 +3906,8 @@ function evidenceDiagnosticsSection(payload, editing) {
     ? `${Math.round(Number(value) * 100)}%` : "未提供";
   const ocrText = payload.ocr_text || "";
   const ocrLines = ocrText.trim().split(/\r?\n/).filter(Boolean).length;
+  const isOral = tx.source === "voice_chat" || tx.source === "chat_manual";
+  const rawLabel = isOral ? "原始口述" : "OCR 原文";
   const copy = (key, label) => `<button type="button" class="receipt-copy" data-evidence-copy="${key}" aria-label="${label}" title="${label}">${ph("copy")}</button>`;
   return `
     <details class="receipt-disclosure" data-evidence-diagnostics${editing ? " hidden" : ""}>
@@ -3900,7 +3918,7 @@ function evidenceDiagnosticsSection(payload, editing) {
       </summary>
       <div class="receipt-diagnostics">
         <dl>
-          ${receiptRow("OCR 解析可信度", confidence(tx.confidence), { numeric: true })}
+          ${receiptRow(isOral ? "录入核验" : "OCR 解析可信度", isOral ? "二次确认入账" : confidence(tx.confidence), { numeric: !isOral })}
           ${receiptRow("分类来源", evidenceSourceLabel(tx.classification_source))}
           ${receiptRow("分类可信度", Number(tx.classification_confidence) > 0 ? confidence(tx.classification_confidence) : "未提供", { numeric: true })}
           ${receiptRow("交易编号", tx.transaction_uid, { action: tx.transaction_uid ? copy("uid", "复制交易编号") : "", code: true })}
@@ -3911,12 +3929,12 @@ function evidenceDiagnosticsSection(payload, editing) {
             <ul>${uniqueWarnings.map((warning) => `<li>${escapeHtml(warning)}</li>`).join("")}</ul>
           </div>` : ""}
         <details class="receipt-disclosure receipt-ocr">
-          <summary><span>OCR 原文</span>${ocrLines ? `<small>${ocrLines} 行</small>` : ""}${ph("caret-down", "receipt-caret")}</summary>
+          <summary><span>${rawLabel}</span>${ocrLines ? `<small>${ocrLines} 行</small>` : ""}${ph("caret-down", "receipt-caret")}</summary>
           ${ocrText ? `
             <div class="receipt-ocr-content">
-              ${copy("ocr", "复制 OCR 原文")}
-              <pre class="ocr-text" tabindex="0" aria-label="OCR 原文">${escapeHtml(ocrText)}</pre>
-            </div>` : '<p class="evidence-hint">没有保存 OCR 文本。</p>'}
+              ${copy("ocr", `复制${rawLabel}`)}
+              <pre class="ocr-text" tabindex="0" aria-label="${rawLabel}">${escapeHtml(ocrText)}</pre>
+            </div>` : `<p class="evidence-hint">没有保存${rawLabel}。</p>`}
         </details>
       </div>
     </details>`;
@@ -3924,8 +3942,10 @@ function evidenceDiagnosticsSection(payload, editing) {
 
 function receiptSource(payload, { classificationPending, editing }) {
   const tx = payload.transaction;
+  const isVoice = tx.source === "voice_chat";
+  const isChatManual = tx.source === "chat_manual";
   const status = classificationPending ? '<small class="receipt-status">等待分类</small>' : "";
-  const title = `<span class="receipt-source-title">原始账单</span>${status}`;
+  const title = `<span class="receipt-source-title">${isVoice ? "口述记账" : isChatManual ? "对话记账" : "原始账单"}</span>${status}`;
   const url = escapeHtml(payload.image_url || "");
   const image = `<img src="${url}" alt="${escapeHtml(tx.merchant || "交易")}的原始账单截图" />`;
   const aside = url ? `<aside class="receipt-source"><div class="receipt-source-head">${title}</div>
@@ -3937,7 +3957,9 @@ function receiptSource(payload, { classificationPending, editing }) {
   const ocrHint = payload.ocr_text
     ? `<span data-evidence-ocr-hint${editing ? " hidden" : ""}>，可展开识别依据查看 OCR 原文</span>`
     : "";
-  const empty = `<div class="receipt-no-image"${url ? " hidden" : ""}>${ph("receipt")}<div>${title}<p>没有可用截图${ocrHint}。</p></div></div>`;
+  const empty = (isVoice || isChatManual) && !url
+    ? `<div class="receipt-no-image">${ph(isVoice ? "microphone" : "chat-circle-dots")}<div>${title}<p>${payload.ocr_text ? `原话：「${escapeHtml(payload.ocr_text)}」` : "经对话卡片人工确认入账。"}</p></div></div>`
+    : `<div class="receipt-no-image"${url ? " hidden" : ""}>${ph("receipt")}<div>${title}<p>没有可用截图${ocrHint}。</p></div></div>`;
   return { aside, entry, empty };
 }
 
@@ -4051,6 +4073,7 @@ async function refreshTransactionViews() {
   try {
     await Promise.all([loadSnapshot(), reloadCategories()]);
     renderAll();
+    syncSettledBillCards();
     if (!$("trendModal").hidden) renderTrendModal({ preserveSelection: true });
     window.refreshCfoMotion?.();
   } catch (error) {
@@ -5706,8 +5729,7 @@ function renderTransactions() {
     .map((tx) => {
       const title = tx.merchant || tx.product || "未知商户";
       const thing = tx.thing || tx.product || "未识别消费内容";
-      const method = tx.payment_method || "未知支付方式";
-      const source = `${paymentLabel(tx.payment_app)} · ${method}`;
+      const source = channelSummary(tx);
       const pending = tx.classification_status === "pending";
       const category = tx.category || "uncategorized";
       const isInflow = tx.direction === "inflow";
@@ -6040,6 +6062,7 @@ function addMessage(role, text, options = {}) {
 function setChatBusy(busy) {
   state.chatBusy = busy;
   const button = document.querySelector(".chat-send");
+  const voiceButton = $("voiceRecordBtn");
   const clearButton = $("clearChatButton");
   const input = $("chatInput");
   if (button) {
@@ -6047,6 +6070,7 @@ function setChatBusy(busy) {
     const text = button.querySelector(".chat-send-text");
     if (text) text.textContent = busy ? button.dataset.labelBusy : button.dataset.labelIdle;
   }
+  if (voiceButton) voiceButton.disabled = busy;
   if (input) input.setAttribute("aria-busy", busy ? "true" : "false");
   if (clearButton) clearButton.disabled = busy;
   document.querySelectorAll(".quick-prompts button").forEach((node) => {
@@ -6056,7 +6080,9 @@ function setChatBusy(busy) {
 
 function clearChatSession() {
   if (state.chatBusy) return;
+  if (state.voiceActive) cancelVoiceRecording();
   state.chatHistory = [];
+  state.billDrafts.clear();
   $("chatMessages").innerHTML = "";
   $("headerSummary").textContent = "会话已清空 · 等待你的下一次提问";
   const resetMessage = addMessage(
@@ -6071,7 +6097,7 @@ function clearChatSession() {
   showToast("会话已清空，随时可以继续提问");
 }
 
-async function askCfoAgent(question, history, { scoped = true } = {}) {
+async function askCfoAgent(question, history, { scoped = true, voiceEntry = false } = {}) {
   // 不跟随顶栏时段时按「全部」发：服务端注入的就是整本账的汇总，
   // 时间范围完全交给问题文字，模型不会再被一个没人要求的「本周」带偏。
   const period = scoped ? state.period : "all";
@@ -6083,42 +6109,66 @@ async function askCfoAgent(question, history, { scoped = true } = {}) {
     body: JSON.stringify({
       message: question,
       period,
-      // 自定义区间下多带一对闭区间日期，服务端据此算权威汇总，
-      // 否则 Agent 会拿「全部」的口径回答一个只问某段时间的问题。
       ...(period === "custom" && state.customRange
         ? { start_date: dateKey(state.customRange.start), end_date: dateKey(state.customRange.end) }
         : {}),
       history,
       budgets: state.budgets,
+      voice_entry: voiceEntry,
     }),
   });
   const data = await response.json();
   if (!response.ok) throw new Error(data.answer || `请求失败：HTTP ${response.status}`);
-  return data.answer || "模型没有返回可展示的内容，请再问一次。";
+  const drafts = Array.isArray(data.drafts) ? data.drafts : [];
+  return {
+    answer: String(data.answer || "").trim(),
+    drafts,
+  };
 }
 
 /*
  * scoped=false 的提问不吃顶栏时段：问题文字自己说了要问哪一段（或者压根不限时段），
  * 再给气泡贴一个「本周」既没依据也会误导——上面那句话和下面那段回答会对不上。
  */
-async function submitQuestion(question, { scoped = true } = {}) {
+async function submitQuestion(question, { scoped = true, voiceEntry = false } = {}) {
   if (state.chatBusy) return;
   setChatBusy(true);
   const priorHistory = [...state.chatHistory];
-  addMessage("user", question, scoped ? { periodTag: periodLabel(state.period) } : {});
-  const thinkingNode = addMessage("agent", "正在读取账本并生成回答", { save: false, thinking: true });
+  const tagOptions = voiceEntry ? { periodTag: "语音" } : (scoped ? { periodTag: periodLabel(state.period) } : {});
+  addMessage("user", question, tagOptions);
+  const thinkingNode = addMessage(
+    "agent",
+    voiceEntry ? "正在整理账单草稿" : "正在读取账本并生成回答",
+    { save: false, thinking: true },
+  );
   try {
-    const answer = await askCfoAgent(question, priorHistory, { scoped });
-    thinkingNode.classList.remove("thinking-message");
-    thinkingNode.classList.toggle("document-message", messageUsesDocumentLayout(answer));
-    const bubble = thinkingNode.querySelector(".message-bubble");
-    bubble.innerHTML = "";
-    const body = document.createElement("div");
-    body.className = "message-body";
-    bubble.appendChild(body);
-    setMessageContent(body, "agent", answer, { split: true });
-    state.chatHistory.push({ role: "assistant", content: answer });
-    state.chatHistory = state.chatHistory.slice(-12);
+    const { answer, drafts } = await askCfoAgent(question, priorHistory, { scoped, voiceEntry });
+    if (drafts.length && !answer) {
+      mountBillDraftNode(thinkingNode, drafts[0]);
+      for (const extraDraft of drafts.slice(1)) {
+        addBillDraftMessage(extraDraft);
+      }
+      const summaryLine = drafts
+        .map((d) => `${d.merchant || d.thing || "账单"} ${d.amount ? formatMoney(d.amount) : "待补金额"}`)
+        .join("、");
+      state.chatHistory.push({ role: "assistant", content: `[已生成待确认账单草稿：${summaryLine}]` });
+      state.chatHistory = state.chatHistory.slice(-12);
+    } else {
+      const displayAnswer = answer || "模型没有返回可展示的内容，请再问一次。";
+      thinkingNode.classList.remove("thinking-message");
+      thinkingNode.classList.toggle("document-message", messageUsesDocumentLayout(displayAnswer));
+      const bubble = thinkingNode.querySelector(".message-bubble");
+      bubble.innerHTML = "";
+      const body = document.createElement("div");
+      body.className = "message-body";
+      bubble.appendChild(body);
+      setMessageContent(body, "agent", displayAnswer, { split: true });
+      state.chatHistory.push({ role: "assistant", content: displayAnswer });
+      state.chatHistory = state.chatHistory.slice(-12);
+      for (const draft of drafts) {
+        addBillDraftMessage(draft);
+      }
+    }
   } catch (error) {
     const fallback = `没能拿到回答：${error.message}`;
     thinkingNode.classList.remove("thinking-message");
@@ -6137,6 +6187,1247 @@ async function submitQuestion(question, { scoped = true } = {}) {
     followChatToLatest();
     updateChatLatestButton();
   }
+}
+
+/* --------------------- 语音输入（16kHz WAV + 离线识别）与账单确认卡片 --------------------- */
+
+function toMinuteLocalInputValue(value) {
+  const full = toLocalInputValue(value);
+  return full ? full.slice(0, 16) : "";
+}
+
+function formatDraftTimeParts(isoValue) {
+  const stamp = toMinuteLocalInputValue(isoValue);
+  if (!stamp) return { dayLabel: "时间待定", clock: "" };
+  const [dayPart, clockPart] = stamp.split("T");
+  const nowStamp = toMinuteLocalInputValue(new Date().toISOString());
+  const todayPart = nowStamp ? nowStamp.split("T")[0] : "";
+  if (dayPart === todayPart) return { dayLabel: "今日", clock: clockPart };
+  const yesterday = new Date(Date.now() - 86400000);
+  const yPart = toMinuteLocalInputValue(yesterday.toISOString()).split("T")[0];
+  if (dayPart === yPart) return { dayLabel: "昨日", clock: clockPart };
+  return { dayLabel: dayPart.slice(5), clock: clockPart };
+}
+
+function formatDraftTimeHtml(isoValue) {
+  const { dayLabel, clock } = formatDraftTimeParts(isoValue);
+  if (!clock) return `<span class="bill-meta-day" data-draft-hero-day>${escapeHtml(dayLabel)}</span>`;
+  const dayIsNumeric = /^\d/.test(dayLabel);
+  return `<span class="bill-meta-time-group"><span class="bill-meta-day${dayIsNumeric ? " is-numeric" : ""}" data-draft-hero-day>${escapeHtml(dayLabel)}</span><time class="bill-meta-clock" data-draft-hero-clock>${escapeHtml(clock)}</time></span>`;
+}
+
+function formatDraftAmountFigure(amount, direction) {
+  const num = Number(amount);
+  if (!Number.isFinite(num) || num <= 0) return "补填金额";
+  const digits = formatMoney(num).replace(/^[¥￥]/, "");
+  return `${direction === "inflow" ? "+" : "−"}¥${digits}`;
+}
+
+function formatDraftAmountHtml(amount, direction) {
+  const num = Number(amount);
+  if (!Number.isFinite(num) || num <= 0) return '<span class="bill-amount-empty">补填金额</span>';
+  const digits = formatMoney(num).replace(/^[¥￥]/, "");
+  const sign = direction === "inflow" ? "+" : "−";
+  return `<span class="bill-currency" aria-hidden="true"><span class="bill-sign">${sign}</span>¥</span><span class="bill-digits">${escapeHtml(digits)}</span>`;
+}
+
+function sortedDraftCategories(currentId) {
+  return state.categories
+    .filter((item) => item.is_enabled || item.id === currentId)
+    .slice()
+    .sort((a, b) => {
+      if ((a.id === "uncategorized") !== (b.id === "uncategorized")) return a.id === "uncategorized" ? 1 : -1;
+      if (a.is_primary !== b.is_primary) return a.is_primary ? -1 : 1;
+      if (a.is_primary && b.is_primary) return a.primary_order - b.primary_order;
+      return (b.transaction_count || 0) - (a.transaction_count || 0);
+    });
+}
+
+function createDraftState(raw) {
+  const draftId = String(raw.draft_id || `draft_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
+  const amountNum = Number(raw.amount);
+  const hasAmount = Number.isFinite(amountNum) && amountNum > 0;
+  const record = {
+    draftId,
+    source: raw.source === "chat_manual" ? "chat_manual" : "voice_chat",
+    raw_text: String(raw.raw_text || ""),
+    amount: hasAmount ? String(amountNum) : "",
+    direction: raw.direction === "inflow" ? "inflow" : "outflow",
+    merchant: String(raw.merchant || ""),
+    thing: String(raw.thing || ""),
+    category: String(raw.category || "uncategorized"),
+    paid_at: toMinuteLocalInputValue(raw.paid_at) || toMinuteLocalInputValue(new Date().toISOString()),
+    payment_app: raw.payment_app && raw.payment_app in paymentAppNames ? raw.payment_app : "",
+    editing: !hasAmount,
+    categoryOpen: false,
+    status: "pending", // pending | confirmed | cancelled | deleted
+    saving: false,
+    error: "",
+    confirmedUid: "",
+    demoPreview: false,
+  };
+  state.billDrafts.set(draftId, record);
+  return record;
+}
+
+function billDraftHeroInnerHtml(draft) {
+  const cat = categoryById(draft.category);
+  const catColor = categoryColor(draft.category);
+  const catName = categoryLabel(draft.category);
+  const titleMain = draft.merchant.trim() || draft.thing.trim() || "未命名消费";
+  const titleThing = draft.thing.trim() && draft.thing.trim() !== titleMain ? draft.thing.trim() : "";
+  const amountNum = Number(draft.amount);
+  const hasAmount = Number.isFinite(amountNum) && amountNum > 0;
+  const inflow = draft.direction === "inflow";
+  const appLabel = draft.payment_app ? paymentLabel(draft.payment_app) : "";
+
+  return `
+    <div class="bill-card-identity">
+      <button
+        type="button"
+        class="bill-cat-emblem"
+        style="--category-color:${catColor}"
+        data-draft-focus-field="category"
+        data-draft-id="${escapeHtml(draft.draftId)}"
+        aria-label="修改分类（当前：${escapeHtml(catName)}）"
+        title="点击切换分类"
+      >
+        ${categoryIcon(cat?.icon_key)}
+      </button>
+      <div class="bill-card-copy">
+        <button
+          type="button"
+          class="bill-card-title-btn"
+          data-draft-focus-field="merchant"
+          data-draft-id="${escapeHtml(draft.draftId)}"
+          title="点击微调商户或内容"
+        >
+          <span class="bill-card-title-main" data-draft-hero-merchant>${escapeHtml(titleMain)}</span>
+          <span class="bill-title-sep" data-draft-hero-thing-sep aria-hidden="true"${titleThing ? "" : " hidden"}>·</span>
+          <span class="bill-card-title-thing" data-draft-hero-thing${titleThing ? "" : " hidden"}>${escapeHtml(titleThing)}</span>
+        </button>
+        <div class="bill-card-sub">
+          <span data-draft-hero-cat>${escapeHtml(catName)}</span>
+          <span class="bill-meta-sep" aria-hidden="true">·</span>
+          <span data-draft-hero-time>${formatDraftTimeHtml(draft.paid_at)}</span>
+          <span class="bill-meta-sep" data-draft-hero-app-sep aria-hidden="true"${appLabel ? "" : " hidden"}>·</span>
+          <span data-draft-hero-app${appLabel ? "" : " hidden"}>${escapeHtml(appLabel)}</span>
+        </div>
+      </div>
+    </div>
+    <button
+      type="button"
+      class="bill-amount-btn${inflow ? " is-inflow" : ""}${hasAmount ? "" : " is-missing"}"
+      data-draft-focus-field="amount"
+      data-draft-id="${escapeHtml(draft.draftId)}"
+      data-draft-hero-amount
+      aria-label="金额 ${escapeHtml(formatDraftAmountFigure(draft.amount, draft.direction))}，点击修改"
+      title="点击修改金额"
+    >
+      ${formatDraftAmountHtml(draft.amount, draft.direction)}
+    </button>
+  `;
+}
+
+function renderBillDraftHtml(draft) {
+  const cat = categoryById(draft.category);
+  const catColor = categoryColor(draft.category);
+  const catName = categoryLabel(draft.category);
+  const inflow = draft.direction === "inflow";
+
+  if (draft.status === "cancelled") {
+    const summaryName = draft.merchant.trim() || draft.thing.trim() || catName;
+    const fig = Number(draft.amount) > 0 ? ` · ${formatDraftAmountFigure(draft.amount, draft.direction)}` : "";
+    return `
+      <div class="bill-draft-card is-cancelled" data-bill-card="${escapeHtml(draft.draftId)}">
+        <div class="bill-cancelled-row">
+          <span class="bill-cancelled-text">已取消待入账草稿：${escapeHtml(summaryName)}${escapeHtml(fig)}</span>
+          <button type="button" class="bill-undo-btn" data-draft-undo="${escapeHtml(draft.draftId)}">恢复</button>
+        </div>
+      </div>
+    `;
+  }
+
+  if (draft.status === "deleted") {
+    const summaryName = draft.merchant.trim() || draft.thing.trim() || catName;
+    return `
+      <div class="bill-draft-card is-cancelled" data-bill-card="${escapeHtml(draft.draftId)}">
+        <div class="bill-cancelled-row">
+          <span class="bill-cancelled-text">这笔交易已从账本删除（${escapeHtml(summaryName)}）</span>
+        </div>
+      </div>
+    `;
+  }
+
+  if (draft.status === "confirmed") {
+    const titleMain = draft.merchant.trim() || draft.thing.trim() || catName;
+    const tagLabel = draft.demoPreview ? "已预览" : "已入账";
+    return `
+      <div
+        class="bill-draft-card is-confirmed"
+        data-bill-card="${escapeHtml(draft.draftId)}"
+        ${draft.confirmedUid ? `data-settled-uid="${escapeHtml(draft.confirmedUid)}"` : ""}
+      >
+        <div class="bill-settled-row">
+          <span class="bill-settled-icon" style="--category-color:${catColor}">
+            ${categoryIcon(cat?.icon_key)}
+          </span>
+          <div class="bill-settled-main">
+            <div class="bill-settled-title">
+              <span class="bill-settled-merchant">${escapeHtml(titleMain)}</span>
+              <span class="bill-settled-tag">${ph("check")}${escapeHtml(tagLabel)}</span>
+            </div>
+            <div class="bill-settled-meta">
+              <span>${escapeHtml(catName)}</span>
+              <span class="bill-meta-sep" aria-hidden="true">·</span>
+              ${formatDraftTimeHtml(draft.paid_at)}
+            </div>
+          </div>
+          <div class="bill-settled-tail">
+            <span class="bill-settled-amount${inflow ? " is-inflow" : ""}">
+              ${formatDraftAmountHtml(draft.amount, draft.direction)}
+            </span>
+            ${
+              !draft.demoPreview && draft.confirmedUid
+                ? `<button type="button" class="bill-settled-open" data-open-tx-evidence="${escapeHtml(draft.confirmedUid)}" aria-label="查看或修改这笔已入账交易"><span>详情</span>${ph("caret-right")}</button>`
+                : ""
+            }
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  const idPrefix = `draftField_${draft.draftId}`;
+  const categories = sortedDraftCategories(draft.category);
+  return `
+    <div class="bill-draft-card${draft.editing ? " is-editing" : ""}" data-bill-card="${escapeHtml(draft.draftId)}">
+      <div class="bill-card-head">
+        <span class="bill-status-badge">
+          <i class="bill-status-dot" aria-hidden="true"></i>
+          <span>待确认入账</span>
+        </span>
+        <button type="button" class="bill-dismiss-btn" data-draft-cancel="${escapeHtml(draft.draftId)}" ${draft.saving ? "disabled" : ""}>
+          取消
+        </button>
+      </div>
+
+      <div class="bill-card-hero" data-draft-hero>
+        ${billDraftHeroInnerHtml(draft)}
+      </div>
+
+      <div class="bill-card-editor"${draft.editing ? "" : " hidden"}>
+        <div class="bill-editor-grid">
+          <div class="bill-field">
+            <label class="bill-field-label" for="${escapeHtml(idPrefix)}_amount">金额与收支</label>
+            <div class="bill-control-box bill-amount-row">
+              <span class="bill-amount-prefix${inflow ? " is-inflow" : ""}" data-draft-prefix>${inflow ? "+¥" : "−¥"}</span>
+              <input
+                id="${escapeHtml(idPrefix)}_amount"
+                class="is-numeric"
+                type="number"
+                step="0.01"
+                min="0.01"
+                inputmode="decimal"
+                placeholder="0.00"
+                data-draft-input="amount"
+                data-draft-id="${escapeHtml(draft.draftId)}"
+                value="${escapeHtml(draft.amount)}"
+              />
+              <div class="bill-dir-switch" role="group" aria-label="收支方向">
+                <button
+                  type="button"
+                  class="bill-dir-btn${!inflow ? " is-active" : ""}"
+                  data-draft-dir="outflow"
+                  data-draft-id="${escapeHtml(draft.draftId)}"
+                  aria-pressed="${!inflow}"
+                >
+                  支出
+                </button>
+                <button
+                  type="button"
+                  class="bill-dir-btn${inflow ? " is-active" : ""}"
+                  data-draft-dir="inflow"
+                  data-draft-id="${escapeHtml(draft.draftId)}"
+                  aria-pressed="${inflow}"
+                >
+                  收入
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="bill-field">
+            <span class="bill-field-label">分类</span>
+            <button
+              type="button"
+              class="bill-cat-trigger"
+              data-draft-cat-toggle="${escapeHtml(draft.draftId)}"
+              aria-expanded="${draft.categoryOpen}"
+            >
+              <span class="bill-cat-trigger-main">
+                <i class="bill-cat-trigger-dot" style="--category-color:${catColor}">${categoryIcon(cat?.icon_key)}</i>
+                <span class="bill-cat-trigger-name">${escapeHtml(catName)}</span>
+              </span>
+              ${ph("caret-down", "bill-cat-trigger-caret")}
+            </button>
+          </div>
+
+          <div class="bill-field is-span-2"${draft.categoryOpen ? "" : " hidden"}>
+            <div class="bill-cat-drawer">
+              <div class="bill-cat-grid">
+                ${categories
+                  .map(
+                    (item) => `
+                  <button
+                    type="button"
+                    class="bill-cat-option${item.id === draft.category ? " is-selected" : ""}"
+                    style="--category-color:${categoryColor(item.id)}"
+                    data-draft-cat-pick="${escapeHtml(item.id)}"
+                    data-draft-id="${escapeHtml(draft.draftId)}"
+                  >
+                    <span class="bill-cat-option-icon">${categoryIcon(item.icon_key)}</span>
+                    <span class="bill-cat-option-label">${escapeHtml(item.display_name)}</span>
+                  </button>
+                `,
+                  )
+                  .join("")}
+              </div>
+            </div>
+          </div>
+
+          <div class="bill-field">
+            <label class="bill-field-label" for="${escapeHtml(idPrefix)}_merchant">商户</label>
+            <div class="bill-control-box">
+              <input
+                id="${escapeHtml(idPrefix)}_merchant"
+                type="text"
+                maxlength="60"
+                placeholder="例如：肯德基"
+                data-draft-input="merchant"
+                data-draft-id="${escapeHtml(draft.draftId)}"
+                value="${escapeHtml(draft.merchant)}"
+              />
+            </div>
+          </div>
+
+          <div class="bill-field">
+            <label class="bill-field-label" for="${escapeHtml(idPrefix)}_thing">消费内容</label>
+            <div class="bill-control-box">
+              <input
+                id="${escapeHtml(idPrefix)}_thing"
+                type="text"
+                maxlength="40"
+                placeholder="例如：工作餐"
+                data-draft-input="thing"
+                data-draft-id="${escapeHtml(draft.draftId)}"
+                value="${escapeHtml(draft.thing)}"
+              />
+            </div>
+          </div>
+
+          <div class="bill-field">
+            <label class="bill-field-label" for="${escapeHtml(idPrefix)}_paid_at">时间</label>
+            <div class="bill-control-box">
+              <input
+                id="${escapeHtml(idPrefix)}_paid_at"
+                type="datetime-local"
+                data-draft-input="paid_at"
+                data-draft-id="${escapeHtml(draft.draftId)}"
+                value="${escapeHtml(draft.paid_at)}"
+              />
+            </div>
+          </div>
+
+          <div class="bill-field">
+            <label class="bill-field-label" for="${escapeHtml(idPrefix)}_payment_app">渠道</label>
+            <div class="bill-control-box is-select">
+              <select
+                id="${escapeHtml(idPrefix)}_payment_app"
+                data-draft-input="payment_app"
+                data-draft-id="${escapeHtml(draft.draftId)}"
+              >
+                <option value=""${!draft.payment_app ? " selected" : ""}>未指定</option>
+                ${Object.entries(paymentAppNames)
+                  .map(
+                    ([val, label]) =>
+                      `<option value="${escapeHtml(val)}"${val === draft.payment_app ? " selected" : ""}>${escapeHtml(label)}</option>`,
+                  )
+                  .join("")}
+              </select>
+              ${ph("caret-down", "bill-control-icon")}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <p class="bill-card-error" data-draft-error role="alert"${draft.error ? "" : " hidden"}>${escapeHtml(draft.error)}</p>
+
+      <div class="bill-card-actions">
+        <button
+          type="button"
+          class="btn btn-quiet btn-sm bill-edit-toggle"
+          data-draft-toggle-edit="${escapeHtml(draft.draftId)}"
+          ${draft.saving ? "disabled" : ""}
+        >
+          ${ph("pencil-simple")}
+          <span>${draft.editing ? "收起" : "微调"}</span>
+        </button>
+        <button
+          type="button"
+          class="btn btn-primary btn-sm bill-confirm-btn"
+          data-draft-confirm="${escapeHtml(draft.draftId)}"
+          ${draft.saving ? "disabled" : ""}
+        >
+          ${ph("check")}
+          <span>${draft.saving ? "入账中…" : "确认入账"}</span>
+        </button>
+      </div>
+    </div>
+  `;
+}
+
+function ensureDraftCardVisible(host) {
+  const scroller = $("chatMessages");
+  const msgNode = host?.closest(".message");
+  if (!scroller || !msgNode) return;
+  const scrollerRect = scroller.getBoundingClientRect();
+  const msgRect = msgNode.getBoundingClientRect();
+  const overflowBottom = msgRect.bottom - scrollerRect.bottom + 20;
+  if (overflowBottom > 0) {
+    scroller.scrollBy({
+      top: overflowBottom,
+      behavior: prefersReducedMotion() ? "auto" : "smooth",
+    });
+    window.setTimeout(updateChatLatestButton, 340);
+  }
+}
+
+function mountBillDraftNode(messageNode, rawDraft) {
+  const draft = createDraftState(rawDraft);
+  messageNode.classList.remove("thinking-message", "document-message");
+  messageNode.classList.add("bill-card-message");
+  messageNode.setAttribute("aria-label", "待确认账单卡片");
+  const oldBubble = messageNode.querySelector(".message-bubble, [data-bill-host]");
+  const host = document.createElement("div");
+  host.dataset.billHost = draft.draftId;
+  host.classList.toggle("is-editing", Boolean(draft.editing));
+  host.innerHTML = renderBillDraftHtml(draft);
+  if (oldBubble) oldBubble.replaceWith(host);
+  else messageNode.appendChild(host);
+  requestAnimationFrame(() => {
+    if (draft.editing) {
+      host.querySelector('[data-draft-input="amount"]')?.focus({ preventScroll: true });
+    }
+    ensureDraftCardVisible(host);
+  });
+  return draft;
+}
+
+function addBillDraftMessage(rawDraft) {
+  const placeholder = addMessage("agent", "正在准备账单卡片", { save: false, thinking: true });
+  const draft = mountBillDraftNode(placeholder, rawDraft);
+  followChatToLatest();
+  updateChatLatestButton();
+  return draft;
+}
+
+function rerenderBillDraftCard(draftId, { focusField = "", scrollIntoView = false } = {}) {
+  const draft = state.billDrafts.get(draftId);
+  const host = $("chatMessages")?.querySelector(`[data-bill-host="${CSS.escape(draftId)}"]`);
+  if (!draft || !host) return;
+  host.classList.toggle("is-editing", Boolean(draft.editing && draft.status === "pending"));
+  host.innerHTML = renderBillDraftHtml(draft);
+  requestAnimationFrame(() => {
+    if (focusField) {
+      const input = host.querySelector(`[data-draft-input="${CSS.escape(focusField)}"]`);
+      if (input) {
+        input.focus({ preventScroll: true });
+        input.select?.();
+      }
+    }
+    if (scrollIntoView || draft.editing) {
+      ensureDraftCardVisible(host);
+    }
+  });
+}
+
+function syncDraftHeroPreview(draftId) {
+  const draft = state.billDrafts.get(draftId);
+  const host = $("chatMessages")?.querySelector(`[data-bill-host="${CSS.escape(draftId)}"]`);
+  if (!draft || !host) return;
+  const titleMain = draft.merchant.trim() || draft.thing.trim() || "未命名消费";
+  const titleThing = draft.thing.trim() && draft.thing.trim() !== titleMain ? draft.thing.trim() : "";
+  const appLabel = draft.payment_app ? paymentLabel(draft.payment_app) : "";
+  const amountNum = Number(draft.amount);
+  const hasAmount = Number.isFinite(amountNum) && amountNum > 0;
+  const inflow = draft.direction === "inflow";
+
+  const merchantEl = host.querySelector("[data-draft-hero-merchant]");
+  if (merchantEl) merchantEl.textContent = titleMain;
+  const thingSepEl = host.querySelector("[data-draft-hero-thing-sep]");
+  if (thingSepEl) thingSepEl.hidden = !titleThing;
+  const thingEl = host.querySelector("[data-draft-hero-thing]");
+  if (thingEl) {
+    thingEl.textContent = titleThing;
+    thingEl.hidden = !titleThing;
+  }
+  const timeEl = host.querySelector("[data-draft-hero-time]");
+  if (timeEl) timeEl.innerHTML = formatDraftTimeHtml(draft.paid_at);
+  const appEl = host.querySelector("[data-draft-hero-app]");
+  const appSep = host.querySelector("[data-draft-hero-app-sep]");
+  if (appEl) {
+    appEl.textContent = appLabel;
+    appEl.hidden = !appLabel;
+  }
+  if (appSep) appSep.hidden = !appLabel;
+
+  const amountBtn = host.querySelector("[data-draft-hero-amount]");
+  if (amountBtn) {
+    amountBtn.innerHTML = formatDraftAmountHtml(draft.amount, draft.direction);
+    amountBtn.setAttribute(
+      "aria-label",
+      `金额 ${formatDraftAmountFigure(draft.amount, draft.direction)}，点击修改`,
+    );
+    amountBtn.classList.toggle("is-inflow", inflow);
+    amountBtn.classList.toggle("is-missing", !hasAmount);
+  }
+  const errEl = host.querySelector("[data-draft-error]");
+  if (errEl && draft.error) {
+    draft.error = "";
+    errEl.hidden = true;
+  }
+}
+
+function syncSettledBillCards() {
+  for (const draft of state.billDrafts.values()) {
+    if (draft.status !== "confirmed" || !draft.confirmedUid || draft.demoPreview) continue;
+    const match = state.transactions.find((tx) => tx.transaction_uid === draft.confirmedUid);
+    if (!match) {
+      draft.status = "deleted";
+      rerenderBillDraftCard(draft.draftId);
+      continue;
+    }
+    draft.amount = String(match.amount ?? draft.amount);
+    draft.direction = match.direction === "inflow" ? "inflow" : "outflow";
+    draft.merchant = String(match.merchant || "");
+    draft.thing = String(match.thing || "");
+    draft.category = String(match.category || "uncategorized");
+    draft.paid_at = toMinuteLocalInputValue(match.paid_at) || draft.paid_at;
+    draft.payment_app = match.payment_app || "";
+    rerenderBillDraftCard(draft.draftId);
+  }
+}
+
+async function appendPostEntryComment(tx) {
+  const thinking = addMessage("agent", "正在核对最新账本节奏", { save: false, thinking: true });
+  try {
+    const response = await fetch("./api/transaction-comment", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ transaction: tx, budgets: state.budgets }),
+    });
+    const payload = await response.json();
+    const comment = String(payload.comment || "").trim();
+    if (!response.ok || !payload.ok || !comment) {
+      thinking.remove();
+      return;
+    }
+    thinking.classList.remove("thinking-message");
+    const bubble = thinking.querySelector(".message-bubble");
+    bubble.innerHTML = "";
+    const body = document.createElement("div");
+    body.className = "message-body";
+    bubble.appendChild(body);
+    setMessageContent(body, "agent", comment, { split: true });
+    state.chatHistory.push({ role: "assistant", content: comment });
+    state.chatHistory = state.chatHistory.slice(-12);
+    acknowledgeAgentStatus();
+  } catch {
+    thinking.remove();
+  } finally {
+    followChatToLatest();
+    updateChatLatestButton();
+  }
+}
+
+async function confirmBillDraft(draftId) {
+  const draft = state.billDrafts.get(draftId);
+  if (!draft || draft.saving || draft.status !== "pending") return;
+
+  const amountNum = Number(draft.amount);
+  if (!Number.isFinite(amountNum) || amountNum <= 0) {
+    draft.editing = true;
+    draft.error = "请先填写大于 0 的金额。";
+    rerenderBillDraftCard(draftId, { focusField: "amount" });
+    return;
+  }
+  const cleanMerchant = draft.merchant.trim() || draft.thing.trim();
+  if (!cleanMerchant) {
+    draft.editing = true;
+    draft.error = "请补充商户或消费内容。";
+    rerenderBillDraftCard(draftId, { focusField: "merchant" });
+    return;
+  }
+  if (!draft.paid_at) {
+    draft.editing = true;
+    draft.error = "请选择交易时间。";
+    rerenderBillDraftCard(draftId, { focusField: "paid_at" });
+    return;
+  }
+
+  const normalizedPaidAt = draft.paid_at.length === 16 ? `${draft.paid_at}:00` : draft.paid_at;
+  const cleanThing = draft.thing.trim() || cleanMerchant.slice(0, 40);
+
+  if (state.demo) {
+    const previewTx = {
+      transaction_uid: `demo_oral_${draft.draftId}`,
+      source: draft.source,
+      payment_app: draft.payment_app || null,
+      amount: Math.round(amountNum * 100) / 100,
+      direction: draft.direction,
+      status: draft.direction === "inflow" ? "已收款" : "支付成功",
+      paid_at: normalizedPaidAt,
+      merchant: cleanMerchant,
+      thing: cleanThing,
+      product: cleanThing,
+      category: draft.category || "uncategorized",
+      confidence: 1.0,
+      classification_source: "manual_override",
+      classification_confidence: 1.0,
+      classification_status: "resolved",
+      parse_warnings: [],
+      correction_fields: [],
+      analysis_eligible: true,
+      created_at: new Date().toISOString(),
+    };
+    draft.merchant = cleanMerchant;
+    draft.thing = cleanThing;
+    draft.amount = String(previewTx.amount);
+    draft.status = "confirmed";
+    draft.demoPreview = true;
+    draft.confirmedUid = previewTx.transaction_uid;
+    state.transactions = [previewTx, ...state.transactions];
+    rerenderBillDraftCard(draftId);
+    renderAll();
+    showToast("演示模式：已在当前页面预览入账效果");
+    appendPostEntryComment(previewTx);
+    return;
+  }
+
+  draft.saving = true;
+  draft.error = "";
+  rerenderBillDraftCard(draftId);
+
+  try {
+    const response = await fetch("./api/transaction-create", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        draft_id: draft.draftId,
+        source: draft.source,
+        raw_text: draft.raw_text,
+        fields: {
+          amount: Math.round(amountNum * 100) / 100,
+          direction: draft.direction,
+          paid_at: normalizedPaidAt,
+          merchant: cleanMerchant,
+          thing: cleanThing,
+          category: draft.category || "uncategorized",
+          payment_app: draft.payment_app || "",
+        },
+      }),
+    });
+    const payload = await response.json();
+    if (!response.ok || !payload.ok) {
+      throw new Error(payload.answer || `入账失败：HTTP ${response.status}`);
+    }
+    const savedTx = payload.transaction || {};
+    draft.saving = false;
+    draft.status = "confirmed";
+    draft.confirmedUid = savedTx.transaction_uid || "";
+    draft.merchant = savedTx.merchant || cleanMerchant;
+    draft.thing = savedTx.thing || cleanThing;
+    draft.amount = String(savedTx.amount ?? amountNum);
+    draft.category = savedTx.category || draft.category;
+    rerenderBillDraftCard(draftId);
+
+    await refreshTransactionViews();
+    showToast(`已入账 ${formatDraftAmountFigure(draft.amount, draft.direction)} · ${draft.merchant}`);
+    appendPostEntryComment(savedTx);
+  } catch (error) {
+    draft.saving = false;
+    draft.error = recoveryMessage(error, "确认入账");
+    rerenderBillDraftCard(draftId);
+  }
+}
+
+function wireBillDraftInteractions() {
+  const container = $("chatMessages");
+  if (!container) return;
+
+  container.addEventListener("click", (event) => {
+    const evidenceTrigger = event.target.closest("[data-open-tx-evidence]");
+    if (evidenceTrigger) {
+      openEvidence(evidenceTrigger.dataset.openTxEvidence, evidenceTrigger);
+      return;
+    }
+
+    const focusBtn = event.target.closest("[data-draft-focus-field]");
+    if (focusBtn) {
+      const draftId = focusBtn.dataset.draftId;
+      const field = focusBtn.dataset.draftFocusField;
+      const draft = state.billDrafts.get(draftId);
+      if (!draft || draft.status !== "pending" || draft.saving) return;
+      draft.editing = true;
+      if (field === "category") {
+        draft.categoryOpen = true;
+        rerenderBillDraftCard(draftId);
+      } else {
+        rerenderBillDraftCard(draftId, { focusField: field });
+      }
+      followChatToLatest();
+      return;
+    }
+
+    const toggleEdit = event.target.closest("[data-draft-toggle-edit]");
+    if (toggleEdit) {
+      const draftId = toggleEdit.dataset.draftToggleEdit;
+      const draft = state.billDrafts.get(draftId);
+      if (!draft || draft.saving) return;
+      draft.editing = !draft.editing;
+      if (!draft.editing) draft.categoryOpen = false;
+      rerenderBillDraftCard(draftId, { focusField: draft.editing ? "merchant" : "" });
+      return;
+    }
+
+    const dirBtn = event.target.closest("[data-draft-dir]");
+    if (dirBtn) {
+      const draftId = dirBtn.dataset.draftId;
+      const draft = state.billDrafts.get(draftId);
+      if (!draft || draft.saving) return;
+      draft.direction = dirBtn.dataset.draftDir === "inflow" ? "inflow" : "outflow";
+      rerenderBillDraftCard(draftId);
+      return;
+    }
+
+    const catToggle = event.target.closest("[data-draft-cat-toggle]");
+    if (catToggle) {
+      const draftId = catToggle.dataset.draftCatToggle;
+      const draft = state.billDrafts.get(draftId);
+      if (!draft || draft.saving) return;
+      draft.categoryOpen = !draft.categoryOpen;
+      rerenderBillDraftCard(draftId);
+      return;
+    }
+
+    const catPick = event.target.closest("[data-draft-cat-pick]");
+    if (catPick) {
+      const draftId = catPick.dataset.draftId;
+      const draft = state.billDrafts.get(draftId);
+      if (!draft || draft.saving) return;
+      draft.category = catPick.dataset.draftCatPick;
+      draft.categoryOpen = false;
+      rerenderBillDraftCard(draftId);
+      return;
+    }
+
+    const cancelBtn = event.target.closest("[data-draft-cancel]");
+    if (cancelBtn) {
+      const draftId = cancelBtn.dataset.draftCancel;
+      const draft = state.billDrafts.get(draftId);
+      if (!draft || draft.saving) return;
+      draft.status = "cancelled";
+      rerenderBillDraftCard(draftId);
+      return;
+    }
+
+    const undoBtn = event.target.closest("[data-draft-undo]");
+    if (undoBtn) {
+      const draftId = undoBtn.dataset.draftUndo;
+      const draft = state.billDrafts.get(draftId);
+      if (!draft) return;
+      draft.status = "pending";
+      rerenderBillDraftCard(draftId);
+      return;
+    }
+
+    const confirmBtn = event.target.closest("[data-draft-confirm]");
+    if (confirmBtn) {
+      confirmBillDraft(confirmBtn.dataset.draftConfirm);
+    }
+  });
+
+  const handleDraftFieldInput = (event) => {
+    const input = event.target.closest("[data-draft-input]");
+    if (!input) return;
+    const draft = state.billDrafts.get(input.dataset.draftId);
+    if (!draft) return;
+    draft[input.dataset.draftInput] = input.value;
+    syncDraftHeroPreview(draft.draftId);
+  };
+  container.addEventListener("input", handleDraftFieldInput);
+  container.addEventListener("change", handleDraftFieldInput);
+
+  container.addEventListener(
+    "wheel",
+    (event) => {
+      const numInput = event.target.closest('input[type="number"][data-draft-input]');
+      if (numInput && document.activeElement === numInput) {
+        numInput.blur();
+      }
+    },
+    { passive: true },
+  );
+
+  container.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.isComposing) return;
+    const input = event.target.closest("[data-draft-input]");
+    if (!input) return;
+    event.preventDefault();
+    confirmBillDraft(input.dataset.draftId);
+  });
+}
+
+/* --------------------- 原位语音采集器（16kHz 单声道 PCM WAV + Web Speech 兜底） --------------------- */
+
+const VOICE_TARGET_SAMPLE_RATE = 16000;
+const VOICE_MAX_SECONDS = 60;
+let activeVoiceSession = null;
+
+function encodeWav16kMono(floatChunks, inputSampleRate) {
+  const totalInput = floatChunks.reduce((acc, chunk) => acc + chunk.length, 0);
+  if (!totalInput) return new Blob([], { type: "audio/wav" });
+
+  const merged = new Float32Array(totalInput);
+  let offset = 0;
+  for (const chunk of floatChunks) {
+    merged.set(chunk, offset);
+    offset += chunk.length;
+  }
+
+  let pcmData = merged;
+  let outRate = inputSampleRate;
+  if (inputSampleRate > VOICE_TARGET_SAMPLE_RATE) {
+    const ratio = inputSampleRate / VOICE_TARGET_SAMPLE_RATE;
+    const outLength = Math.max(1, Math.round(merged.length / ratio));
+    const downsampled = new Float32Array(outLength);
+    let inIndex = 0;
+    for (let i = 0; i < outLength; i += 1) {
+      const nextInIndex = Math.min(merged.length, Math.round((i + 1) * ratio));
+      let sumVal = 0;
+      let count = 0;
+      for (let j = inIndex; j < nextInIndex; j += 1) {
+        sumVal += merged[j];
+        count += 1;
+      }
+      downsampled[i] = count > 0 ? sumVal / count : merged[Math.min(inIndex, merged.length - 1)];
+      inIndex = nextInIndex;
+    }
+    pcmData = downsampled;
+    outRate = VOICE_TARGET_SAMPLE_RATE;
+  }
+
+  const buffer = new ArrayBuffer(44 + pcmData.length * 2);
+  const view = new DataView(buffer);
+  const writeAscii = (pos, str) => {
+    for (let i = 0; i < str.length; i += 1) view.setUint8(pos + i, str.charCodeAt(i));
+  };
+  writeAscii(0, "RIFF");
+  view.setUint32(4, 36 + pcmData.length * 2, true);
+  writeAscii(8, "WAVE");
+  writeAscii(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 1, true); // Mono
+  view.setUint32(24, outRate, true);
+  view.setUint32(28, outRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeAscii(36, "data");
+  view.setUint32(40, pcmData.length * 2, true);
+
+  let bytePos = 44;
+  for (let i = 0; i < pcmData.length; i += 1) {
+    const clamped = Math.max(-1, Math.min(1, pcmData[i]));
+    view.setInt16(bytePos, clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff, true);
+    bytePos += 2;
+  }
+  return new Blob([buffer], { type: "audio/wav" });
+}
+
+async function fetchVoiceBackendStatus() {
+  if (state.voiceBackendStatus) return state.voiceBackendStatus;
+  try {
+    const response = await fetch("./api/voice/status", { cache: "no-store" });
+    if (response.ok) {
+      state.voiceBackendStatus = await response.json();
+      return state.voiceBackendStatus;
+    }
+  } catch {
+    // 忽略探测异常，继续按前端能力兜底
+  }
+  return { ok: false, ready: false };
+}
+
+function setVoiceStageUi({ active, recording = false, transcribing = false, fallback = false, statusText = "" }) {
+  state.voiceActive = active;
+  state.voiceTranscribing = transcribing;
+  const row = $("chatInputRow");
+  const stage = $("chatVoiceStage");
+  const finishBtn = $("voiceFinishBtn");
+  const finishText = finishBtn?.querySelector(".voice-finish-text");
+  const statusEl = $("voiceStatusText");
+  if (!row || !stage) return;
+
+  row.classList.toggle("is-voice-active", active);
+  row.classList.toggle("is-voice-recording", active && recording);
+  row.classList.toggle("is-voice-transcribing", active && transcribing);
+  row.classList.toggle("is-voice-fallback", active && fallback);
+  stage.hidden = !active;
+
+  if (finishBtn) {
+    finishBtn.disabled = transcribing;
+    if (finishText) {
+      finishText.textContent = transcribing ? finishBtn.dataset.labelTranscribing : finishBtn.dataset.labelRecording;
+    }
+  }
+  if (statusEl && statusText) {
+    statusEl.textContent = statusText;
+    statusEl.classList.remove("is-interim");
+  }
+  if (!active) {
+    document.querySelectorAll("#voiceWave .voice-wave-bar").forEach((bar) => {
+      bar.style.setProperty("--level", "0.22");
+    });
+  }
+}
+
+function formatVoiceSeconds(elapsedSeconds) {
+  const sec = Math.max(0, Math.floor(elapsedSeconds));
+  const m = Math.floor(sec / 60);
+  const s = String(sec % 60).padStart(2, "0");
+  return `${m}:${s}`;
+}
+
+function cleanupActiveVoiceResources() {
+  if (!activeVoiceSession) return;
+  const session = activeVoiceSession;
+  activeVoiceSession = null;
+  window.clearInterval(session.timerId);
+  if (session.rafId) window.cancelAnimationFrame(session.rafId);
+  try {
+    session.processor?.disconnect();
+    session.sourceNode?.disconnect();
+    session.muteGain?.disconnect();
+  } catch {}
+  try {
+    session.stream?.getTracks().forEach((track) => track.stop());
+  } catch {}
+  try {
+    if (session.audioCtx && session.audioCtx.state !== "closed") {
+      session.audioCtx.close().catch(() => {});
+    }
+  } catch {}
+  try {
+    if (session.speechRec) {
+      session.speechRec.onresult = null;
+      session.speechRec.onerror = null;
+      session.speechRec.onend = null;
+      session.speechRec.abort();
+    }
+  } catch {}
+}
+
+function cancelVoiceRecording() {
+  cleanupActiveVoiceResources();
+  setVoiceStageUi({ active: false });
+  $("chatInput")?.focus();
+}
+
+async function startBrowserSpeechFallback() {
+  const SpeechRecognitionCtor = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SpeechRecognitionCtor) {
+    showToast("当前环境未就绪离线语音引擎，且浏览器不支持原生听写", "error");
+    return;
+  }
+
+  const speechRec = new SpeechRecognitionCtor();
+  speechRec.lang = "zh-CN";
+  speechRec.interimResults = true;
+  speechRec.continuous = true;
+
+  const startedAt = Date.now();
+  const session = {
+    mode: "browser",
+    speechRec,
+    finalText: "",
+    interimText: "",
+    finishing: false,
+    timerId: 0,
+  };
+  activeVoiceSession = session;
+
+  $("voiceTimer").textContent = "0:00";
+  setVoiceStageUi({
+    active: true,
+    recording: true,
+    fallback: true,
+    statusText: "正在聆听，请说出账单…",
+  });
+  $("voiceFinishBtn")?.focus();
+
+  session.timerId = window.setInterval(() => {
+    const sec = (Date.now() - startedAt) / 1000;
+    $("voiceTimer").textContent = formatVoiceSeconds(sec);
+    if (sec >= VOICE_MAX_SECONDS) finishVoiceRecording();
+  }, 250);
+
+  speechRec.onresult = (event) => {
+    let finalBuf = "";
+    let interimBuf = "";
+    for (let i = 0; i < event.results.length; i += 1) {
+      const transcript = event.results[i][0]?.transcript || "";
+      if (event.results[i].isFinal) finalBuf += transcript;
+      else interimBuf += transcript;
+    }
+    session.finalText = finalBuf.trim();
+    session.interimText = interimBuf.trim();
+    const preview = `${session.finalText}${session.interimText}`.trim();
+    const statusEl = $("voiceStatusText");
+    if (preview && statusEl) {
+      statusEl.textContent = preview;
+      statusEl.classList.add("is-interim");
+    }
+  };
+
+  speechRec.onerror = (event) => {
+    if (session.finishing) return;
+    const err = event.error;
+    cleanupActiveVoiceResources();
+    setVoiceStageUi({ active: false });
+    if (err === "not-allowed" || err === "service-not-allowed") {
+      showToast("未获得麦克风权限，请在浏览器地址栏允许麦克风访问", "error");
+    } else if (err !== "aborted") {
+      showToast("浏览器语音听写暂时不可用，可直接输入文字记账", "error");
+    }
+  };
+
+  speechRec.onend = () => {
+    if (!session.finishing && activeVoiceSession === session) {
+      finishVoiceRecording();
+    }
+  };
+
+  try {
+    speechRec.start();
+  } catch {
+    cleanupActiveVoiceResources();
+    setVoiceStageUi({ active: false });
+    showToast("无法启动语音听写，请刷新重试", "error");
+  }
+}
+
+async function startVoiceRecording() {
+  if (state.chatBusy || state.voiceActive) return;
+
+  const backend = await fetchVoiceBackendStatus();
+  const hasSpeechApi = Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
+  if (!backend.ready && hasSpeechApi) {
+    await startBrowserSpeechFallback();
+    return;
+  }
+
+  if (!navigator.mediaDevices?.getUserMedia) {
+    if (hasSpeechApi) {
+      await startBrowserSpeechFallback();
+      return;
+    }
+    showToast(
+      window.isSecureContext
+        ? "当前浏览器不支持麦克风录音"
+        : "语音记账需要通过 HTTPS 或 localhost 访问",
+      "error",
+    );
+    return;
+  }
+
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+        channelCount: 1,
+      },
+    });
+  } catch (error) {
+    const denied = error?.name === "NotAllowedError" || error?.name === "PermissionDeniedError";
+    showToast(
+      denied
+        ? "浏览器未获得麦克风权限，请在地址栏左侧开启权限后重试"
+        : "没有检测到可用麦克风，请检查输入设备",
+      "error",
+    );
+    return;
+  }
+
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  const audioCtx = new AudioCtx();
+  if (audioCtx.state === "suspended") {
+    await audioCtx.resume().catch(() => {});
+  }
+  const sourceNode = audioCtx.createMediaStreamSource(stream);
+  const analyser = audioCtx.createAnalyser();
+  analyser.fftSize = 128;
+  analyser.smoothingTimeConstant = 0.72;
+  const processor = audioCtx.createScriptProcessor(4096, 1, 1);
+  const muteGain = audioCtx.createGain();
+  muteGain.gain.value = 0;
+
+  const chunks = [];
+  processor.onaudioprocess = (audioEvent) => {
+    if (!activeVoiceSession || activeVoiceSession.finishing) return;
+    const channelData = audioEvent.inputBuffer.getChannelData(0);
+    chunks.push(new Float32Array(channelData));
+  };
+
+  sourceNode.connect(analyser);
+  sourceNode.connect(processor);
+  processor.connect(muteGain);
+  muteGain.connect(audioCtx.destination);
+
+  const startedAt = Date.now();
+  const bars = Array.from(document.querySelectorAll("#voiceWave .voice-wave-bar"));
+  const freqBins = new Uint8Array(analyser.frequencyBinCount);
+
+  const session = {
+    mode: "wav",
+    stream,
+    audioCtx,
+    sourceNode,
+    analyser,
+    processor,
+    muteGain,
+    chunks,
+    sampleRate: audioCtx.sampleRate || 48000,
+    finishing: false,
+    timerId: 0,
+    rafId: 0,
+  };
+  activeVoiceSession = session;
+
+  $("voiceTimer").textContent = "0:00";
+  setVoiceStageUi({
+    active: true,
+    recording: true,
+    statusText: "正在聆听，说完点完成",
+  });
+  $("voiceFinishBtn")?.focus();
+
+  const renderWave = () => {
+    if (activeVoiceSession !== session || session.finishing) return;
+    analyser.getByteFrequencyData(freqBins);
+    const barCount = bars.length;
+    for (let i = 0; i < barCount; i += 1) {
+      const binIndex = Math.min(freqBins.length - 1, 1 + Math.floor((i / barCount) * 24));
+      const norm = freqBins[binIndex] / 255;
+      const envelope = 0.65 + 0.35 * Math.sin(((i + 0.5) / barCount) * Math.PI);
+      const level = Math.max(0.18, Math.min(1, 0.18 + norm * 0.96 * envelope));
+      bars[i].style.setProperty("--level", level.toFixed(3));
+    }
+    session.rafId = window.requestAnimationFrame(renderWave);
+  };
+  session.rafId = window.requestAnimationFrame(renderWave);
+
+  session.timerId = window.setInterval(() => {
+    const sec = (Date.now() - startedAt) / 1000;
+    $("voiceTimer").textContent = formatVoiceSeconds(sec);
+    if (sec >= VOICE_MAX_SECONDS) finishVoiceRecording();
+  }, 250);
+}
+
+async function finishVoiceRecording() {
+  const session = activeVoiceSession;
+  if (!session || session.finishing) return;
+  session.finishing = true;
+
+  if (session.mode === "browser") {
+    try {
+      session.speechRec.stop();
+    } catch {}
+    await new Promise((resolve) => window.setTimeout(resolve, 160));
+    const spoken = `${session.finalText} ${session.interimText}`.trim();
+    cleanupActiveVoiceResources();
+    setVoiceStageUi({ active: false });
+    if (!spoken) {
+      showToast("没有听清内容，请再说一次", "error");
+      $("voiceRecordBtn")?.focus();
+      return;
+    }
+    submitQuestion(spoken, { scoped: true, voiceEntry: true });
+    return;
+  }
+
+  const wavBlob = encodeWav16kMono(session.chunks, session.sampleRate);
+  cleanupActiveVoiceResources();
+  setVoiceStageUi({
+    active: true,
+    transcribing: true,
+    statusText: "正在识别语音…",
+  });
+
+  try {
+    const response = await fetch("./api/voice/transcribe", {
+      method: "POST",
+      headers: { "Content-Type": "audio/wav" },
+      body: wavBlob,
+    });
+    const payload = await response.json();
+    if (!response.ok || !payload.ok) {
+      if (response.status === 503) {
+        state.voiceBackendStatus = { ok: true, ready: false, reason: payload.code };
+      }
+      throw new Error(payload.answer || `识别失败：HTTP ${response.status}`);
+    }
+    const text = String(payload.text || "").trim();
+    setVoiceStageUi({ active: false });
+    if (!text) {
+      showToast("没有识别到清晰语音，请再说一次", "error");
+      $("voiceRecordBtn")?.focus();
+      return;
+    }
+    submitQuestion(text, { scoped: true, voiceEntry: true });
+  } catch (error) {
+    setVoiceStageUi({ active: false });
+    showToast(error.message || "语音识别失败，请稍后重试", "error");
+    $("voiceRecordBtn")?.focus();
+  }
+}
+
+function wireVoiceInput() {
+  const recordBtn = $("voiceRecordBtn");
+  const cancelBtn = $("voiceCancelBtn");
+  const finishBtn = $("voiceFinishBtn");
+  const stage = $("chatVoiceStage");
+  if (!recordBtn || !cancelBtn || !finishBtn || !stage) return;
+
+  recordBtn.addEventListener("click", () => {
+    startVoiceRecording();
+  });
+  cancelBtn.addEventListener("click", () => {
+    cancelVoiceRecording();
+  });
+  finishBtn.addEventListener("click", () => {
+    finishVoiceRecording();
+  });
+  stage.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !state.voiceTranscribing && event.target !== cancelBtn) {
+      event.preventDefault();
+      finishVoiceRecording();
+    }
+  });
 }
 
 /* ------------------------------- 记一笔（截图直传） ------------------------------- */
@@ -7470,6 +8761,10 @@ function wireInteractions() {
         } else backFromEvidence();
         return;
       }
+      if (state.voiceActive) {
+        cancelVoiceRecording();
+        return;
+      }
       if (state.chatExpanded) {
         closeChatExpanded();
         return;
@@ -7491,7 +8786,7 @@ function wireInteractions() {
     trapFocus(event);
 
     // "/" 聚焦提问框；输入态里不劫持
-    if (event.key === "/" && tag !== "INPUT" && tag !== "TEXTAREA") {
+    if (event.key === "/" && tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT" && !state.voiceActive) {
       event.preventDefault();
       $("chatInput").focus();
     }
@@ -7927,6 +9222,7 @@ function wireInteractions() {
 
   $("chatForm").addEventListener("submit", (event) => {
     event.preventDefault();
+    if (state.voiceActive) return;
     const input = $("chatInput");
     const question = input.value.trim();
     if (!question) {
@@ -7936,6 +9232,9 @@ function wireInteractions() {
     input.value = "";
     submitQuestion(question);
   });
+
+  wireVoiceInput();
+  wireBillDraftInteractions();
 
   document.querySelectorAll(".nav-item").forEach((item) => {
     item.addEventListener("click", () => {

@@ -2683,13 +2683,17 @@ body.chat-expanded-open {
 
 .chat-input-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: var(--sp-2);
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
   padding: 5px;
   border: 1px solid var(--chat-line);
   border-radius: var(--r-lg);
   background: var(--chat-input);
-  transition: border-color var(--dur-2) var(--ease-out), box-shadow var(--dur-2) var(--ease-out);
+  transition:
+    border-color var(--dur-2) var(--ease-out),
+    background var(--dur-2) var(--ease-out),
+    box-shadow var(--dur-2) var(--ease-out);
 }
 
 .chat-input-row:focus-within {
@@ -2697,10 +2701,54 @@ body.chat-expanded-open {
   box-shadow: 0 0 0 3px rgba(46, 158, 123, 0.12);
 }
 
+.chat-voice-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--chat-line) 74%, transparent);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--chat-surface) 64%, transparent);
+  color: var(--chat-text);
+  transition:
+    color var(--dur-2) var(--ease-out),
+    border-color var(--dur-2) var(--ease-out),
+    background var(--dur-2) var(--ease-out),
+    transform var(--dur-1) var(--ease-out);
+}
+
+.chat-voice-btn svg {
+  width: 18px;
+  height: 18px;
+}
+
+.chat-voice-btn:hover {
+  border-color: var(--jade-7);
+  background: var(--jade-bg);
+  color: var(--jade-9);
+}
+
+.chat-voice-btn:active {
+  transform: translateY(1px);
+}
+
+.chat-voice-btn:focus-visible {
+  outline: none;
+  border-color: var(--jade-8);
+  box-shadow: 0 0 0 2px rgba(107, 217, 173, 0.28);
+}
+
+.chat-voice-btn[disabled] {
+  cursor: progress;
+  opacity: 0.45;
+  transform: none;
+}
+
 .chat-form input {
   min-width: 0;
   height: 38px;
-  padding: 0 10px;
+  padding: 0 8px;
   border: 0;
   background: none;
   color: var(--text-strong);
@@ -2717,6 +2765,1089 @@ body.chat-expanded-open {
 
 .chat-form input::placeholder {
   color: #9eb5a9;
+}
+
+/* — 原位声波录音态：严格保持 48px 定高，不挤压上方消息舞台 — */
+.chat-input-row.is-voice-active {
+  grid-template-columns: minmax(0, 1fr);
+  border-color: var(--jade-7);
+  background: color-mix(in srgb, var(--chat-input) 80%, var(--jade-bg));
+  box-shadow: 0 0 0 3px rgba(46, 158, 123, 0.14);
+}
+
+.chat-input-row.is-voice-active > .chat-voice-btn,
+.chat-input-row.is-voice-active > #chatInput,
+.chat-input-row.is-voice-active > .chat-send {
+  display: none;
+}
+
+.chat-voice-stage {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--sp-3);
+  height: 38px;
+  padding-inline-start: 10px;
+}
+
+.chat-voice-stage[hidden] {
+  display: none !important;
+}
+
+.voice-live-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+}
+
+.voice-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--r-full);
+  background: var(--jade-8);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .chat-input-row.is-voice-recording .voice-live-dot {
+    animation: voiceDotBreath 1.25s var(--ease-in-out) infinite;
+  }
+}
+
+@keyframes voiceDotBreath {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.36;
+    transform: scale(0.84);
+  }
+}
+
+.voice-timer {
+  color: var(--jade-9);
+  font-family: var(--font-data);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+}
+
+.voice-wave-track {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.voice-wave {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+  flex: none;
+}
+
+.voice-wave-bar {
+  width: 2.5px;
+  height: 22px;
+  border-radius: var(--r-full);
+  background: var(--jade-7);
+  opacity: 0.72;
+  transform: scaleY(var(--level, 0.22));
+  transform-origin: center;
+  transition: transform 85ms linear, opacity 120ms var(--ease-out);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .chat-input-row.is-voice-transcribing .voice-wave-bar,
+  .chat-input-row.is-voice-fallback .voice-wave-bar {
+    animation: voiceWaveIdle 1.05s var(--ease-in-out) infinite;
+  }
+
+  .chat-input-row.is-voice-transcribing .voice-wave-bar:nth-child(3n + 1),
+  .chat-input-row.is-voice-fallback .voice-wave-bar:nth-child(3n + 1) {
+    animation-delay: 0.14s;
+  }
+
+  .chat-input-row.is-voice-transcribing .voice-wave-bar:nth-child(3n + 2),
+  .chat-input-row.is-voice-fallback .voice-wave-bar:nth-child(3n + 2) {
+    animation-delay: 0.28s;
+  }
+}
+
+@keyframes voiceWaveIdle {
+  0%,
+  100% {
+    transform: scaleY(0.22);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scaleY(0.76);
+    opacity: 0.92;
+  }
+}
+
+.voice-status-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--chat-text);
+  font-size: var(--fs-xs);
+  line-height: 1.4;
+}
+
+.voice-status-text.is-interim {
+  color: var(--jade-9);
+  font-weight: 500;
+}
+
+.voice-stage-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.voice-cancel-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 38px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--chat-line) 82%, transparent);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--chat-surface) 74%, transparent);
+  color: var(--chat-muted);
+  transition:
+    color var(--dur-2) var(--ease-out),
+    border-color var(--dur-2) var(--ease-out),
+    background var(--dur-2) var(--ease-out);
+}
+
+.voice-cancel-btn svg {
+  width: 15px;
+  height: 15px;
+}
+
+.voice-cancel-btn:hover {
+  border-color: var(--rose-6);
+  background: var(--rose-bg);
+  color: var(--rose-8);
+}
+
+.voice-finish-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 38px;
+  padding: 0 13px;
+  border-radius: var(--r-md);
+  background: var(--jade-8);
+  color: var(--ink-0);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  transition: background var(--dur-2) var(--ease-out), transform var(--dur-1) var(--ease-out), opacity var(--dur-2);
+}
+
+.voice-finish-btn svg {
+  width: 15px;
+  height: 15px;
+}
+
+.voice-finish-btn:hover {
+  background: var(--jade-9);
+}
+
+.voice-finish-btn:active {
+  transform: translateY(1px);
+}
+
+.voice-finish-btn[disabled] {
+  cursor: progress;
+  opacity: 0.62;
+  transform: none;
+}
+
+/* — 对话流内嵌：待确认账单卡 / 已入账凭证条 — */
+.message.agent.bill-card-message {
+  width: 100%;
+  max-width: 100%;
+}
+
+.message.agent.bill-card-message > [data-bill-host] {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 376px;
+  transition: max-width var(--dur-2) var(--ease-out);
+}
+
+.message.agent.bill-card-message > [data-bill-host].is-editing {
+  max-width: 424px;
+}
+
+.hero-chat.is-expanded .message.agent.bill-card-message > [data-bill-host] {
+  max-width: 420px;
+}
+
+.hero-chat.is-expanded .message.agent.bill-card-message > [data-bill-host].is-editing {
+  max-width: 468px;
+}
+
+.bill-draft-card {
+  position: relative;
+  display: grid;
+  gap: 0;
+  width: 100%;
+  min-width: 0;
+  padding: 14px 16px 15px;
+  border: 1px solid color-mix(in srgb, var(--jade-7) 42%, var(--chat-line));
+  border-radius: 18px;
+  border-bottom-left-radius: 6px;
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--ink-3) 90%, var(--jade-bg)) 0%, var(--ink-2) 100%);
+  box-shadow: var(--edge), var(--shadow-2);
+  color: var(--chat-text);
+  transition:
+    border-color var(--dur-2) var(--ease-out),
+    background var(--dur-2) var(--ease-out),
+    padding var(--dur-2) var(--ease-out);
+}
+
+.bill-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  min-height: 22px;
+  margin-bottom: 11px;
+}
+
+.bill-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--jade-9);
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 1.2;
+}
+
+.bill-status-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: var(--r-full);
+  background: var(--jade-7);
+}
+
+.bill-dismiss-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 7px;
+  margin-inline-end: -7px;
+  border-radius: var(--r-xs);
+  color: var(--muted);
+  font-size: var(--fs-micro);
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  transition: color var(--dur-1) var(--ease-out), background var(--dur-1) var(--ease-out);
+}
+
+.bill-dismiss-btn:hover {
+  background: color-mix(in srgb, var(--ink-4) 75%, transparent);
+  color: var(--text-strong);
+}
+
+.bill-card-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--sp-4);
+}
+
+.bill-card-identity {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+
+.bill-cat-emblem {
+  display: inline-grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--category-color) 38%, transparent);
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--category-color) 18%, var(--ink-1));
+  color: var(--category-color);
+  cursor: pointer;
+  transition: transform var(--dur-1) var(--ease-out), border-color var(--dur-2) var(--ease-out);
+}
+
+.bill-cat-emblem svg {
+  width: 19px;
+  height: 19px;
+}
+
+.bill-cat-emblem:hover {
+  border-color: color-mix(in srgb, var(--category-color) 72%, var(--text-strong));
+  transform: translateY(-1px);
+}
+
+.bill-card-copy {
+  display: grid;
+  align-content: center;
+  gap: 3px;
+  min-width: 0;
+  min-height: 40px;
+}
+
+.bill-card-title-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 0;
+  color: var(--text-strong);
+  font-size: var(--fs-md);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1.3;
+  text-align: start;
+  cursor: pointer;
+}
+
+.bill-card-title-main {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bill-title-sep {
+  flex: none;
+  color: var(--muted-dim);
+  font-size: var(--fs-xs);
+  font-weight: 400;
+}
+
+.bill-card-title-thing {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--chat-muted);
+  font-size: var(--fs-xs);
+  font-weight: 400;
+  letter-spacing: 0.01em;
+  line-height: 1.3;
+}
+
+.bill-card-title-btn:hover .bill-card-title-main {
+  color: var(--jade-9);
+}
+
+.bill-card-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: var(--fs-micro);
+  letter-spacing: 0.01em;
+  line-height: 1.35;
+}
+
+.bill-meta-time-group {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.34em;
+  white-space: nowrap;
+}
+
+.bill-meta-day.is-numeric,
+.bill-meta-clock {
+  font-family: var(--font-data);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+}
+
+.bill-meta-sep {
+  flex: none;
+  color: var(--muted-dim);
+  line-height: 1;
+}
+
+.bill-amount-btn {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  padding: 3px 5px;
+  margin-inline-end: -5px;
+  border-radius: var(--r-xs);
+  color: var(--text-strong);
+  font-family: var(--font-data);
+  font-size: 1.4375rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color var(--dur-1) var(--ease-out), background var(--dur-1) var(--ease-out);
+}
+
+.bill-amount-btn:hover {
+  background: color-mix(in srgb, var(--ink-4) 68%, transparent);
+}
+
+.bill-amount-btn.is-inflow {
+  color: var(--jade-8);
+}
+
+.bill-currency {
+  display: inline-flex;
+  align-items: baseline;
+  margin-inline-end: 0.1em;
+  font-size: 0.72em;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  opacity: 0.9;
+}
+
+.bill-sign {
+  margin-inline-end: 0.07em;
+}
+
+.bill-digits {
+  letter-spacing: -0.02em;
+}
+
+.bill-amount-btn.is-missing {
+  padding: 5px 10px;
+  margin-inline-end: 0;
+  border: 1px solid var(--amber-6);
+  border-radius: var(--r-sm);
+  background: var(--amber-bg);
+  color: var(--amber-8);
+  font-family: var(--font-ui);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+/* — 卡片内原位微调面板 — */
+.bill-card-editor {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid color-mix(in srgb, var(--chat-line) 56%, transparent);
+}
+
+.bill-card-editor[hidden] {
+  display: none !important;
+}
+
+.bill-editor-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
+  gap: 9px 10px;
+}
+
+.bill-field {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.bill-field[hidden] {
+  display: none !important;
+}
+
+.bill-field.is-span-2 {
+  grid-column: 1 / -1;
+}
+
+.bill-field-label {
+  padding-inline-start: 1px;
+  color: var(--muted);
+  font-size: var(--fs-micro);
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  line-height: 1.25;
+}
+
+.bill-control-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 35px;
+  padding: 0 10px;
+  border: 1px solid color-mix(in srgb, var(--chat-line) 85%, transparent);
+  border-radius: var(--r-sm);
+  background: var(--ink-1);
+  transition: border-color var(--dur-1) var(--ease-out), box-shadow var(--dur-1) var(--ease-out);
+}
+
+.bill-control-box.is-select {
+  padding-inline-end: 28px;
+}
+
+.bill-control-icon {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-end: 9px;
+  width: 13px;
+  height: 13px;
+  color: var(--muted);
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.bill-control-box:focus-within {
+  border-color: var(--jade-7);
+  box-shadow: 0 0 0 2px rgba(79, 197, 155, 0.16);
+}
+
+.bill-amount-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-inline-end: 4px;
+}
+
+.bill-amount-prefix {
+  flex: none;
+  white-space: nowrap;
+  color: var(--muted);
+  font-family: var(--font-data);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.05em;
+}
+
+.bill-amount-prefix.is-inflow {
+  color: var(--jade-8);
+}
+
+.bill-control-box input,
+.bill-control-box select {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  height: 33px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-strong);
+  font-family: var(--font-ui);
+  font-size: var(--fs-xs);
+  letter-spacing: 0.01em;
+}
+
+.bill-control-box select {
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
+}
+
+.bill-control-box input[type="datetime-local"] {
+  font-family: var(--font-data);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+}
+
+.bill-control-box input.is-numeric {
+  font-family: var(--font-data);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+
+.bill-control-box input.is-numeric::-webkit-inner-spin-button,
+.bill-control-box input.is-numeric::-webkit-outer-spin-button {
+  margin: 0;
+  -webkit-appearance: none;
+}
+
+.bill-control-box input:focus,
+.bill-control-box input:focus-visible,
+.bill-control-box select:focus,
+.bill-control-box select:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.bill-dir-switch {
+  display: inline-grid;
+  grid-template-columns: 1fr 1fr;
+  flex: none;
+  height: 27px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-xs);
+  background: var(--ink-2);
+}
+
+.bill-dir-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 8px;
+  border-radius: 3px;
+  color: var(--muted);
+  font-size: var(--fs-micro);
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  white-space: nowrap;
+  transition: background var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
+}
+
+.bill-dir-btn.is-active {
+  background: var(--ink-5);
+  color: var(--text-strong);
+  font-weight: 600;
+}
+
+.bill-cat-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  min-height: 35px;
+  padding: 0 9px;
+  border: 1px solid color-mix(in srgb, var(--chat-line) 85%, transparent);
+  border-radius: var(--r-sm);
+  background: var(--ink-1);
+  color: var(--text-strong);
+  font-size: var(--fs-xs);
+  letter-spacing: 0.01em;
+  text-align: start;
+  cursor: pointer;
+}
+
+.bill-cat-trigger:hover {
+  border-color: var(--jade-7);
+}
+
+.bill-cat-trigger-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.bill-cat-trigger-dot {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  flex: none;
+  border-radius: var(--r-xs);
+  background: color-mix(in srgb, var(--category-color) 20%, var(--ink-2));
+  color: var(--category-color);
+}
+
+.bill-cat-trigger-dot svg {
+  width: 13px;
+  height: 13px;
+}
+
+.bill-cat-trigger-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bill-cat-trigger-caret {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  color: var(--muted);
+  transition: transform var(--dur-2) var(--ease-out);
+}
+
+.bill-cat-trigger[aria-expanded="true"] .bill-cat-trigger-caret {
+  transform: rotate(180deg);
+}
+
+.bill-cat-drawer {
+  max-height: 164px;
+  padding: 6px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--ink-1);
+}
+
+.bill-cat-drawer[hidden] {
+  display: none !important;
+}
+
+.bill-cat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  gap: 5px;
+}
+
+.bill-cat-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--r-xs);
+  background: var(--ink-2);
+  color: var(--text);
+  font-size: var(--fs-micro);
+  letter-spacing: 0.01em;
+  text-align: start;
+  cursor: pointer;
+  transition: background var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out);
+}
+
+.bill-cat-option:hover {
+  background: var(--ink-3);
+}
+
+.bill-cat-option.is-selected {
+  border-color: var(--jade-7);
+  background: var(--jade-bg);
+  color: var(--jade-9);
+  font-weight: 600;
+}
+
+.bill-cat-option-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  flex: none;
+  color: var(--category-color);
+}
+
+.bill-cat-option-icon svg {
+  width: 13px;
+  height: 13px;
+}
+
+.bill-cat-option-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bill-card-error {
+  margin: 8px 0 0;
+  color: var(--rose-8);
+  font-size: var(--fs-micro);
+  line-height: 1.4;
+}
+
+.bill-card-error[hidden] {
+  display: none !important;
+}
+
+.bill-card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  margin-top: 13px;
+  padding-top: 12px;
+  border-top: 1px solid color-mix(in srgb, var(--chat-line) 46%, transparent);
+}
+
+.bill-card-actions .btn {
+  height: 34px;
+  min-height: 34px;
+  padding: 0 13px;
+  gap: 6px;
+  border-radius: var(--r-sm);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1;
+}
+
+.bill-card-actions .btn svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
+.bill-confirm-btn {
+  margin-inline-start: auto;
+  padding-inline: 14px 15px;
+}
+
+/* — 已入账紧凑凭证条：回收对话纵向空间，点击直达右侧交易详情抽屉 — */
+.bill-draft-card.is-confirmed {
+  gap: 0;
+  padding: 11px 14px;
+  border-color: color-mix(in srgb, var(--jade-line) 72%, var(--chat-line));
+  background: color-mix(in srgb, var(--chat-surface) 84%, var(--jade-bg));
+}
+
+.bill-settled-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 11px;
+}
+
+.bill-settled-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid color-mix(in srgb, var(--category-color) 34%, transparent);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--category-color) 18%, var(--ink-1));
+  color: var(--category-color);
+}
+
+.bill-settled-icon svg {
+  width: 17px;
+  height: 17px;
+}
+
+.bill-settled-main {
+  display: grid;
+  align-content: center;
+  gap: 3px;
+  min-width: 0;
+}
+
+.bill-settled-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  color: var(--text-strong);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1.3;
+}
+
+.bill-settled-merchant {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bill-settled-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid color-mix(in srgb, var(--jade-7) 34%, transparent);
+  border-radius: var(--r-full);
+  background: var(--jade-bg);
+  color: var(--jade-9);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1;
+}
+
+.bill-settled-tag svg {
+  width: 11px;
+  height: 11px;
+  flex: none;
+}
+
+.bill-settled-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--fs-micro);
+  letter-spacing: 0.01em;
+  line-height: 1.35;
+}
+
+.bill-settled-tail {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+}
+
+.bill-settled-amount {
+  display: inline-flex;
+  align-items: baseline;
+  color: var(--text-strong);
+  font-family: var(--font-data);
+  font-size: 1.0625rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.bill-settled-amount.is-inflow {
+  color: var(--jade-8);
+}
+
+.bill-settled-open {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--chat-line);
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--ink-2) 72%, transparent);
+  color: var(--chat-muted);
+  font-size: var(--fs-micro);
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  transition: border-color var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out), background var(--dur-1) var(--ease-out);
+}
+
+.bill-settled-open svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+
+.bill-settled-open:hover {
+  border-color: var(--jade-7);
+  background: var(--jade-bg);
+  color: var(--jade-9);
+}
+
+/* — 已取消态（可一键恢复草稿，避免误触丢失） — */
+.bill-draft-card.is-cancelled {
+  gap: 0;
+  padding: 9px 13px;
+  border-color: var(--chat-line);
+  background: color-mix(in srgb, var(--chat-surface) 58%, transparent);
+}
+
+.bill-cancelled-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+
+.bill-cancelled-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bill-undo-btn {
+  flex: none;
+  padding: 3px 8px;
+  border: 1px solid var(--chat-line);
+  border-radius: var(--r-xs);
+  color: var(--chat-text);
+  font-size: var(--fs-micro);
+  font-weight: 500;
+}
+
+.bill-undo-btn:hover {
+  border-color: var(--jade-7);
+  color: var(--jade-9);
+}
+
+@media (max-width: 560px) {
+  .chat-voice-stage {
+    gap: var(--sp-2);
+    padding-inline-start: 8px;
+  }
+
+  .voice-wave-bar:nth-child(n + 11) {
+    display: none;
+  }
+
+  .bill-draft-card {
+    padding: 12px 13px 13px;
+  }
+
+  .bill-card-hero {
+    gap: 14px;
+  }
+
+  .bill-card-identity {
+    gap: 10px;
+  }
+
+  .bill-cat-emblem {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+  }
+
+  .bill-cat-emblem svg {
+    width: 17px;
+    height: 17px;
+  }
+
+  .bill-card-copy {
+    min-height: 36px;
+  }
+
+  .bill-card-sub {
+    gap: 5px;
+    white-space: nowrap;
+  }
+
+  .bill-amount-btn {
+    font-size: 1.25rem;
+  }
+
+  .bill-editor-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .bill-control-box input,
+  .bill-control-box select {
+    font-size: 1rem;
+  }
 }
 
 .chat-send {

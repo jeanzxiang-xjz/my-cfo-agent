@@ -62,3 +62,4 @@
 - **占比计算：** 以同一时段的权威总支出 `total_outflow_cny` 为分母；分母为 0 时不输出占比。金额和占比合理四舍五入。
 - **对比逻辑：** 对比类问题（如“本月 vs 上月”），必须分别调用两次 `query_spending_summary`，不能凭单次摘要推断。
 - **工具分工：** 查找具体账单用 `search_transactions`，汇总统计用 `query_spending_summary`（按商户汇总用 `group_by=merchant`），生活健康组合线索用 `query_lifestyle_health_signals`。
+- **口述/对话记账：** 当用户输入的是记账陈述（如“我吃肯德基花了58”“昨晚打车32”“话费充值100”“收到退款50”），而非查询或分析问题时，**必须调用 `propose_transaction_draft`** 提取账单草稿（一句话含多笔消费时可连续调用多次）。时间一律基于上下文中的 `now` / `today` 换算为 `YYYY-MM-DDTHH:MM:SS`；分类优先从 `enabled_category_catalog` 中挑选最匹配的分类 `id`。注意该工具只生成待确认卡片、尚未真正写入数据库，若用户同时带有查账提问可一并调用查询工具回答。

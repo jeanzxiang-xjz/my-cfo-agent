@@ -7,6 +7,7 @@ import http.cookies
 import json
 import mimetypes
 import os
+import re
 import secrets
 import sqlite3
 import statistics
@@ -14,6 +15,7 @@ import sys
 import threading
 import urllib.error
 import urllib.request
+import uuid
 from datetime import date, datetime, timedelta
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -61,10 +63,19 @@ LOGIN_THROTTLE = LoginThrottle()
 # 而参数里带着用户的查询内容，不该在别人跑这个项目时默认刷屏。
 DEBUG_TRACE = os.environ.get("CFO_DEBUG") == "1"
 
+import asr_providers
 import capture_queue
 import ocr_providers
+from asr_providers import ASRError
+from bill_classifier import classify_locally
 from capture_queue import CaptureRejected, CaptureWorker
-from bill_store import capture_overrides, ensure_bill_tables
+from bill_store import (
+    capture_overrides,
+    ensure_bill_tables,
+    merchant_memory_result,
+    merchant_quality,
+    remember_merchant_classification,
+)
 from classification_service import settle_stuck_transactions, start_background_enrichment
 from custom_prompts import (
     create_prompt,
@@ -235,6 +246,52 @@ TOOL_DEFINITIONS = [
                     },
                 },
                 "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "propose_transaction_draft",
+            "description": (
+                "当用户口述或输入一笔新账单（如“吃肯德基花了58”“昨晚打车32”“话费充值100”“收到退款50”）时，"
+                "提取结构化账单草稿供用户在界面卡片二次确认。此工具不会直接写库，一句话含多笔消费可多次调用。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "amount": {
+                        "type": "number",
+                        "description": "交易金额（元，正数；若用户未提具体金额传 0）",
+                    },
+                    "direction": {
+                        "type": "string",
+                        "enum": ["outflow", "inflow"],
+                        "description": "支出填 outflow；收入、收款、退款到账填 inflow",
+                    },
+                    "merchant": {
+                        "type": "string",
+                        "description": "商户或品牌名称（如“肯德基”“滴滴出行”；未提店名时填简短消费对象或场景，如“早餐”“话费充值”）",
+                    },
+                    "thing": {
+                        "type": "string",
+                        "description": "具体消费内容或商品名（12 字以内，如“炸鸡”“拿铁”“打车”）",
+                    },
+                    "category": {
+                        "type": "string",
+                        "description": "分类 ID，优先从 enabled_category_catalog 中选择最匹配的 id（如 food_delivery、coffee_tea、transport）",
+                    },
+                    "paid_at": {
+                        "type": "string",
+                        "description": "交易时间，ISO 格式 YYYY-MM-DDTHH:MM:SS（按上下文 now 换算相对时间；未提时间则填 now）",
+                    },
+                    "payment_app": {
+                        "type": "string",
+                        "enum": ["", "wechat", "alipay"],
+                        "description": "仅在用户明确提到微信或支付宝时填写 wechat / alipay，否则传空串",
+                    },
+                },
+                "required": ["amount", "merchant", "category"],
             },
         },
     },
@@ -1346,8 +1403,18 @@ def get_orientation_context(period: str, budgets: dict | None = None, custom_ran
         data_range = {}
         cats = []
 
+    try:
+        enabled_catalog = [
+            {"id": cid, "name": cname}
+            for cid, cname in category_labels(ledger_db(), enabled_only=True).items()
+        ]
+    except Exception:
+        enabled_catalog = cats
+
+    now_dt = ledger_now().replace(microsecond=0)
     context: dict = {
-        "today": ledger_now().date().isoformat(),
+        "today": now_dt.date().isoformat(),
+        "now": now_dt.isoformat(timespec="seconds"),
         # 让模型理解"昨天/今晚"等相对时间时按账本时区算
         "timezone": ledger_tz_name(),
         "ui_selected_period": period,
@@ -1357,6 +1424,7 @@ def get_orientation_context(period: str, budgets: dict | None = None, custom_ran
         "user_budget_config": budgets or {},
         "data_range": data_range,
         "available_categories": cats,
+        "enabled_category_catalog": enabled_catalog,
     }
 
     # 预注入选中时段的权威汇总：常见问题模型可直接引用、无需再调工具（省一轮 API）。
@@ -1589,14 +1657,335 @@ def _tool_search_transactions(args: dict) -> dict:
         return {"error": str(exc)}
 
 
-def execute_tool(name: str, args: dict) -> dict:
+def execute_tool(name: str, args: dict, *, raw_text: str = "", source: str = "chat_manual") -> dict:
     if name == "query_spending_summary":
         return _tool_query_spending_summary(args)
     if name == "query_lifestyle_health_signals":
         return _tool_query_lifestyle_health_signals(args)
     if name == "search_transactions":
         return _tool_search_transactions(args)
+    if name == "propose_transaction_draft":
+        draft = normalize_transaction_draft(args, raw_text=raw_text, source=source)
+        return {
+            "status": "draft_ready",
+            "draft": draft,
+            "note": "账单草稿已生成并在界面卡片展示给用户，需用户点击「确认入账」后才会写入账本。",
+        }
     return {"error": f"未知工具：{name}"}
+
+
+# ---------------------------- 口述/对话记账草稿与入库 ----------------------------
+
+_QUESTION_CUE_RE = re.compile(
+    r"(多少|几笔|几次|什么|哪些|哪个|哪家|哪笔|分析|报告|画像|趋势|预算|占比|汇总|统计|对比|怎么|为什么|有没有|多吗|正常吗|[?？])"
+)
+_BOOKKEEPING_CUE_RE = re.compile(
+    r"(花了|花掉|消费|支出|付了|支付|买了|买|吃了|吃|喝了|喝|点了|充了|充值|缴费|交了|打车|地铁|停车|加油|充电|转账|红包|收到|收款|收入|退款|退回|报销|记一笔|记账|[¥￥]|块钱|块|元)"
+)
+_INFLOW_CUE_RE = re.compile(r"(收到|收款|收入|退款|退回|报销到账|工资|奖金|入账)")
+_CN_DIGITS = {"零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+_CN_UNITS = {"十": 10, "百": 100, "千": 1000, "万": 10000}
+
+
+def _chinese_number_to_float(token: str) -> float | None:
+    text = str(token or "").strip()
+    if not text:
+        return None
+    if "点" in text:
+        int_part, dec_part = text.split("点", 1)
+    else:
+        int_part, dec_part = text, ""
+
+    total = 0
+    section = 0
+    current = 0
+    for ch in int_part:
+        if ch in _CN_DIGITS:
+            current = _CN_DIGITS[ch]
+        elif ch in _CN_UNITS:
+            unit = _CN_UNITS[ch]
+            if unit == 10000:
+                section = (section + (current or 1)) * unit
+                total += section
+                section = 0
+                current = 0
+            else:
+                section += (current if current or ch != "十" else 1) * unit
+                current = 0
+        else:
+            return None
+    value = float(total + section + current)
+    if dec_part:
+        frac = "".join(str(_CN_DIGITS[ch]) for ch in dec_part if ch in _CN_DIGITS)
+        if not frac or len(frac) != len(dec_part):
+            return None
+        value += float(f"0.{frac}")
+    return round(value, 2) if value > 0 else None
+
+
+def _extract_spoken_amount(clause: str) -> tuple[float | None, tuple[int, int] | None]:
+    # 1. 口语「38块5」「38元5角」
+    colloquial = re.search(r"(\d+)\s*(?:块|元)\s*([1-9])\s*(?:毛|角)?(?![0-9])", clause)
+    if colloquial:
+        val = round(float(f"{colloquial.group(1)}.{colloquial.group(2)}"), 2)
+        if 0 < val <= MAX_EDIT_AMOUNT:
+            return val, colloquial.span()
+
+    # 2. 阿拉伯数字金额（排除「8点」「12月」「3笔」等时间/计数词）
+    for match in re.finditer(
+        r"(?<![0-9A-Za-z])[¥￥]?\s*(\d+(?:\.\d{1,2})?)\s*(?:块钱|块|元|rmb|RMB)?(?![0-9年月日号点时分秒笔次个天周岁折%])",
+        clause,
+    ):
+        # 避开「2026-12-11」或「12:30」片段
+        start, end = match.span()
+        before = clause[max(0, start - 1) : start]
+        after = clause[end : min(len(clause), end + 1)]
+        if before in {"-", "/", ":"} or after in {"-", "/", ":"}:
+            continue
+        val = round(float(match.group(1)), 2)
+        if 0 < val <= MAX_EDIT_AMOUNT:
+            # 优先挑带货币单位或紧跟「花/付/买/充/退/收」之后的数字，取最后一个更贴近中文语序（「吃5号套餐花了46」）
+            best_val, best_span = val, match.span()
+    if "best_val" in locals():
+        return best_val, best_span
+
+    # 3. 纯中文数字金额（「五十八块」「三十八块五」）
+    cn_match = re.search(
+        r"([零〇一二两三四五六七八九十百千万点]+)\s*(?:块钱|块|元)(?:\s*([一二两三四五六七八九])\s*(?:毛|角)?)?",
+        clause,
+    )
+    if cn_match:
+        base = _chinese_number_to_float(cn_match.group(1))
+        if base is not None:
+            tenths = _CN_DIGITS.get(cn_match.group(2) or "", 0) * 0.1
+            val = round(base + tenths, 2)
+            if 0 < val <= MAX_EDIT_AMOUNT:
+                return val, cn_match.span()
+    return None, None
+
+
+def _infer_spoken_paid_at(text: str) -> str:
+    now = ledger_now().replace(microsecond=0)
+    target = now
+    day_shifted = False
+    if "前天" in text:
+        target = now - timedelta(days=2)
+        day_shifted = True
+    elif any(word in text for word in ("昨天", "昨日", "昨晚")):
+        target = now - timedelta(days=1)
+        day_shifted = True
+
+    hour_override: tuple[int, int] | None = None
+    if any(word in text for word in ("昨晚", "夜宵", "深夜")):
+        hour_override = (22, 0) if "深夜" in text or "夜宵" in text else (20, 30)
+    elif any(word in text for word in ("早上", "今早", "早饭", "早餐")):
+        hour_override = (8, 30)
+    elif any(word in text for word in ("中午", "午饭", "午餐")):
+        hour_override = (12, 30)
+    elif any(word in text for word in ("下午", "下午茶")):
+        hour_override = (15, 30)
+    elif any(word in text for word in ("晚上", "晚饭", "晚餐", "今晚")):
+        hour_override = (19, 30)
+
+    if hour_override is not None:
+        candidate = target.replace(hour=hour_override[0], minute=hour_override[1], second=0)
+        # 当天还没到那个钟点时保留当前时刻，只有回忆更早时段或昨天前天才覆写钟点
+        if day_shifted or candidate <= now:
+            target = candidate
+    elif day_shifted:
+        target = target.replace(second=0)
+    return target.isoformat(timespec="seconds")
+
+
+def normalize_transaction_draft(
+    raw_args: dict | None,
+    *,
+    raw_text: str = "",
+    source: str = "voice_chat",
+) -> dict:
+    args = raw_args if isinstance(raw_args, dict) else {}
+    clean_source = source if source in {"voice_chat", "chat_manual"} else "voice_chat"
+    utterance = " ".join(str(raw_text or "").split())[:600]
+
+    try:
+        raw_amount = float(args.get("amount") or 0)
+    except (TypeError, ValueError):
+        raw_amount = 0.0
+    amount: float | None = round(raw_amount, 2) if 0 < raw_amount <= MAX_EDIT_AMOUNT else None
+
+    raw_dir = str(args.get("direction") or "").strip().lower()
+    if raw_dir not in {"outflow", "inflow"}:
+        raw_dir = "inflow" if _INFLOW_CUE_RE.search(utterance) else "outflow"
+
+    merchant = " ".join(str(args.get("merchant") or "").split())[:60]
+    thing = " ".join(str(args.get("thing") or "").split())[:40]
+    raw_category = str(args.get("category") or "").strip()
+
+    payment_app = str(args.get("payment_app") or "").strip().lower()
+    if payment_app not in PAYMENT_APP_LABELS:
+        if "微信" in utterance:
+            payment_app = "wechat"
+        elif "支付宝" in utterance:
+            payment_app = "alipay"
+        else:
+            payment_app = ""
+
+    raw_paid_at = str(args.get("paid_at") or "").strip()
+    paid_at = ""
+    if raw_paid_at:
+        try:
+            paid_at = _edit_paid_at(raw_paid_at)
+        except FieldError:
+            paid_at = ""
+    if not paid_at:
+        paid_at = _infer_spoken_paid_at(utterance)
+
+    enabled_labels: dict[str, str] = {}
+    memory_hit = None
+    try:
+        db_file = ledger_db()
+        if db_file.exists():
+            conn = sqlite3.connect(db_file)
+            conn.row_factory = sqlite3.Row
+            has_cat_table = False
+            try:
+                has_cat_table = _has_table(conn, "category_catalog")
+                if _has_table(conn, "merchant_category_memory") and merchant and has_cat_table:
+                    memory_hit = merchant_memory_result(conn, merchant)
+            finally:
+                conn.close()
+            if has_cat_table:
+                enabled_labels = category_labels(db_file, enabled_only=True)
+    except Exception:
+        enabled_labels = {}
+
+    if not enabled_labels:
+        try:
+            from category_catalog import DEFAULT_CATEGORIES
+
+            enabled_labels = {cid: dname for cid, _sname, dname, _icon, _color in DEFAULT_CATEGORIES}
+        except Exception:
+            enabled_labels = {"uncategorized": "未分类"}
+
+    category = raw_category if raw_category in enabled_labels else ""
+    if memory_hit is not None and memory_hit.category in enabled_labels:
+        category = memory_hit.category
+        if not thing and memory_hit.thing:
+            thing = str(memory_hit.thing)[:40]
+
+    if not category or category == "uncategorized":
+        local_cls = classify_locally(
+            merchant=merchant or None,
+            product=thing or None,
+            platform=None,
+            payment_app=payment_app or None,
+            text=utterance,
+        )
+        if local_cls.category in enabled_labels and local_cls.category != "uncategorized":
+            category = local_cls.category
+            if not thing and local_cls.thing:
+                thing = str(local_cls.thing)[:40]
+        elif raw_dir == "outflow":
+            if re.search(r"(喝|奶茶|咖啡|果茶)", utterance) and "coffee_tea" in enabled_labels:
+                category = "coffee_tea"
+            elif re.search(r"(吃|早饭|早餐|午饭|午餐|晚饭|晚餐|夜宵|宵夜|食堂|火锅|烧烤)", utterance) and "food_delivery" in enabled_labels:
+                category = "food_delivery"
+            elif re.search(r"(打车|网约车|出租车|地铁|公交|高铁|火车)", utterance) and "transport" in enabled_labels:
+                category = "transport"
+
+    if raw_dir == "inflow" and (not category or category == "uncategorized"):
+        if "退款" in utterance and "refund" in enabled_labels:
+            category = "refund"
+        elif "income" in enabled_labels:
+            category = "income"
+
+    if not category or category not in enabled_labels:
+        category = "uncategorized"
+
+    category_name = enabled_labels.get(category, "未分类")
+    if not merchant and thing:
+        merchant = thing[:60]
+    if not merchant:
+        merchant = category_name if category != "uncategorized" else "日常消费"
+    if not thing:
+        thing = merchant[:40]
+
+    return {
+        "draft_id": uuid.uuid4().hex[:16],
+        "source": clean_source,
+        "amount": amount,
+        "direction": raw_dir,
+        "merchant": merchant,
+        "thing": thing,
+        "category": category,
+        "paid_at": paid_at,
+        "payment_app": payment_app or None,
+        "raw_text": utterance,
+    }
+
+
+def _clean_spoken_subject(clause: str, amount_span: tuple[int, int] | None) -> str:
+    text = clause
+    if amount_span is not None:
+        left = clause[: amount_span[0]]
+        right = clause[amount_span[1] :]
+        left = re.sub(r"(一共|总共|合计|大概|差不多)?\s*(花了|花掉|消费了|消费|支出了|支出|付了|支付了|买了|充了|充值|交了|缴了|收到|退了|入账|到账)?\s*$", "", left)
+        right = re.sub(r"^\s*(块钱|块|元|多块|多元)?", "", right)
+        text = f"{left} {right}"
+
+    text = re.sub(r"[。，、！？；,.!?;：:\"'“”‘’（）()]+", " ", text)
+    text = re.sub(
+        r"^(我|今天|今日|昨天|昨日|昨晚|前天|刚才|刚刚|早上|今早|上午|中午|下午|晚上|今晚|深夜|夜宵|用微信|用支付宝|微信|支付宝|\s)+",
+        "",
+        text,
+    )
+    # 去掉口语助词与引导动词（如「吃呢德天顺」里的「吃呢」或「去吃了」）
+    text = re.sub(r"^(去|在|到|给)?\s*(吃了|吃呢|吃个|吃|喝了|喝杯|喝|点了|点个|点|买了|买个|买|付了|充了|交了|缴了|记一笔|记账)\s*", "", text)
+    text = re.sub(r"\s*(花了|花掉|消费|支出|付了|支付|一共|合计)\s*$", "", text)
+    return " ".join(text.split())[:60]
+
+
+def parse_spoken_bill_locally(
+    message: str,
+    *,
+    force_draft: bool = False,
+    source: str = "voice_chat",
+) -> list[dict]:
+    """未配置大模型 Key（如 --demo 模式）时的本地口述账单解析兜底。"""
+    clean_msg = " ".join(str(message or "").split())
+    if not clean_msg:
+        return []
+    if _QUESTION_CUE_RE.search(clean_msg):
+        return []
+    if not force_draft and not _BOOKKEEPING_CUE_RE.search(clean_msg):
+        return []
+
+    # 若一句话用逗号/分号隔开了多笔独立带金额的账单（「早饭包子8块，咖啡15块」），逐段拆出多张卡片
+    clauses = [seg.strip() for seg in re.split(r"[；;，,\n]+", clean_msg) if seg.strip()]
+    with_amounts = [seg for seg in clauses if _extract_spoken_amount(seg)[0] is not None]
+    target_clauses = with_amounts if len(with_amounts) >= 2 else [clean_msg]
+
+    drafts: list[dict] = []
+    for clause in target_clauses:
+        amount, span = _extract_spoken_amount(clause)
+        if amount is None and not force_draft:
+            continue
+        subject = _clean_spoken_subject(clause, span)
+        direction = "inflow" if _INFLOW_CUE_RE.search(clause) else "outflow"
+        drafts.append(
+            normalize_transaction_draft(
+                {
+                    "amount": amount or 0,
+                    "direction": direction,
+                    "merchant": subject,
+                    "thing": subject[:40],
+                    "paid_at": _infer_spoken_paid_at(clause),
+                },
+                raw_text=clause,
+                source=source,
+            )
+        )
+    return drafts
 
 
 def _demo_lifestyle_tip(features: dict) -> str:
@@ -1670,9 +2059,21 @@ def call_deepseek(
     history: list[dict],
     budgets: dict | None = None,
     custom_range: dict | None = None,
+    *,
+    voice_entry: bool = False,
 ) -> dict:
+    draft_source = "voice_chat" if voice_entry else "chat_manual"
     api_key = os.environ.get("DEEPSEEK_API_KEY")
     if not api_key:
+        local_drafts = parse_spoken_bill_locally(message, force_draft=False, source=draft_source)
+        if local_drafts:
+            return {
+                "ok": True,
+                "model": "local_draft",
+                "answer": "",
+                "drafts": local_drafts,
+                "generated_at": ledger_now_iso(),
+            }
         if DEMO_MODE:
             return demo_answer(message, period, custom_range)
         return {
@@ -1701,6 +2102,7 @@ def call_deepseek(
     import time as _time
     t_total_start = _time.monotonic()
     MAX_TOOL_ROUNDS = 5
+    collected_drafts: list[dict] = []
     for round_idx in range(MAX_TOOL_ROUNDS):
         request_body: dict = {
             "model": DEEPSEEK_MODEL,
@@ -1762,21 +2164,30 @@ def call_deepseek(
             answer = (assistant_message.get("content") or "").strip()
             if DEBUG_TRACE:
                 print(f"[CFO] total={_time.monotonic()-t_total_start:.2f}s rounds={round_idx+1}", flush=True)
-            return {
+            result_payload: dict = {
                 "ok": True,
                 "model": data.get("model", DEEPSEEK_MODEL),
-                "answer": answer or "DeepSeek 没有返回可展示内容。",
+                "answer": answer if (answer or collected_drafts) else "DeepSeek 没有返回可展示内容。",
                 "generated_at": ledger_now_iso(),
             }
+            if collected_drafts:
+                result_payload["drafts"] = collected_drafts
+            return result_payload
 
-        for tc in assistant_message.get("tool_calls", []):
+        tool_calls = assistant_message.get("tool_calls", [])
+        only_draft_tools = bool(tool_calls)
+        for tc in tool_calls:
             tool_name = tc.get("function", {}).get("name", "")
+            if tool_name != "propose_transaction_draft":
+                only_draft_tools = False
             try:
                 tool_args = json.loads(tc.get("function", {}).get("arguments", "{}"))
             except json.JSONDecodeError:
                 tool_args = {}
             t_tool_start = _time.monotonic()
-            result = execute_tool(tool_name, tool_args)
+            result = execute_tool(tool_name, tool_args, raw_text=message, source=draft_source)
+            if tool_name == "propose_transaction_draft" and isinstance(result.get("draft"), dict):
+                collected_drafts.append(result["draft"])
             if DEBUG_TRACE:
                 print(f"[CFO] tool={tool_name} args={tool_args} took={_time.monotonic()-t_tool_start:.3f}s", flush=True)
             messages.append({
@@ -1784,6 +2195,18 @@ def call_deepseek(
                 "tool_call_id": tc.get("id", ""),
                 "content": json.dumps(result, ensure_ascii=False),
             })
+
+        # 纯记账语句在一轮工具调用后直接出卡，省去第二轮冗余寒暄（账后点评在确认入账后触发）
+        if only_draft_tools and collected_drafts:
+            if DEBUG_TRACE:
+                print(f"[CFO] draft-fastpath total={_time.monotonic()-t_total_start:.2f}s drafts={len(collected_drafts)}", flush=True)
+            return {
+                "ok": True,
+                "model": data.get("model", DEEPSEEK_MODEL),
+                "answer": (assistant_message.get("content") or "").strip(),
+                "drafts": collected_drafts,
+                "generated_at": ledger_now_iso(),
+            }
 
     return {
         "ok": False,
@@ -2074,6 +2497,276 @@ def update_transaction_fields(transaction_uid: str, fields: dict) -> dict:
     evidence["saved_fields"] = sorted(changed)
     evidence["persisted"] = bool(capture_hash)
     return evidence
+
+
+def create_manual_transaction(payload: dict) -> dict:
+    """二次确认后把口述/对话账单草稿正式写入 transactions 表。"""
+    if DEMO_MODE:
+        return {"ok": False, "code": "demo_readonly", "answer": "演示模式下账本是只读的，不能写入新交易。"}
+    if not isinstance(payload, dict):
+        return {"ok": False, "code": "invalid_payload", "answer": "请求内容格式不正确。"}
+
+    fields = payload.get("fields") if isinstance(payload.get("fields"), dict) else payload
+    raw_source = str(payload.get("source") or fields.get("source") or "voice_chat").strip()
+    source = raw_source if raw_source in {"voice_chat", "chat_manual"} else "voice_chat"
+    raw_text = " ".join(str(payload.get("raw_text") or fields.get("raw_text") or "").split())[:600]
+    draft_id = re.sub(r"[^A-Za-z0-9_-]", "", str(payload.get("draft_id") or fields.get("draft_id") or ""))[:48]
+
+    db_file = ledger_db()
+    conn = sqlite3.connect(db_file)
+    conn.row_factory = sqlite3.Row
+    try:
+        ensure_bill_tables(conn)
+        ensure_category_tables(conn)
+        conn.commit()
+        enabled = {
+            row["id"]: row["display_name"]
+            for row in conn.execute("select id, display_name from category_catalog where is_enabled = 1").fetchall()
+        }
+
+        try:
+            amount = _edit_amount(fields.get("amount"))
+            direction = _edit_direction(fields.get("direction") or "outflow")
+            paid_at = _edit_paid_at(fields.get("paid_at") or ledger_now().replace(microsecond=0).isoformat(timespec="seconds"))
+            category = str(fields.get("category") or "uncategorized").strip()
+            if category not in enabled:
+                all_ids = {row[0] for row in conn.execute("select id from category_catalog").fetchall()}
+                if category in all_ids:
+                    raise FieldError("这个分类已停用，请换一个可用分类。")
+                raise FieldError("这个分类不在可选范围里。")
+            merchant = _edit_text(fields.get("merchant"), "商户", 60)
+            thing = _edit_text(fields.get("thing"), "消费内容", 40)
+            payment_app = _edit_payment_app(fields.get("payment_app"))
+            payment_method = _edit_text(fields.get("payment_method"), "支付方式", 30)
+            card_last4 = _edit_card_last4(fields.get("card_last4"))
+        except FieldError as exc:
+            return {"ok": False, "code": "invalid_field", "answer": str(exc)}
+
+        if not merchant and thing:
+            merchant = thing[:60]
+        if not merchant:
+            return {"ok": False, "code": "invalid_field", "answer": "请填写商户或消费内容。"}
+        if not thing:
+            thing = merchant[:40]
+
+        if draft_id:
+            digest = hashlib.sha256(f"{source}:{draft_id}".encode("utf-8")).hexdigest()[:18]
+            transaction_uid = f"oral_{digest}"
+            existing = conn.execute(
+                "select 1 from transactions where transaction_uid = ? limit 1",
+                (transaction_uid,),
+            ).fetchone()
+            if existing is not None:
+                evidence = transaction_evidence(transaction_uid)
+                if evidence is not None:
+                    evidence["created"] = False
+                    return evidence
+        else:
+            transaction_uid = f"oral_{secrets.token_hex(9)}"
+
+        now = ledger_now_iso()
+        status = "已收款" if direction == "inflow" else "支付成功"
+        trace_text = raw_text or f"{merchant} {'+' if direction == 'inflow' else '-'}¥{amount:.2f}"
+        placeholder_merchants = {"日常消费"} | set(enabled.values())
+        tx_quality = "heuristic" if merchant in placeholder_merchants else merchant_quality(merchant)
+        try:
+            conn.execute(
+                """
+                insert into transactions (
+                    transaction_uid, source, payment_app, amount, direction, status, paid_at,
+                    merchant, platform, thing, category, product, payment_method, card_last4,
+                    confidence, raw_capture_hash, raw_text, created_at,
+                    classification_source, classification_confidence, classification_status,
+                    classification_reason, parse_warnings, reviewed_at, merchant_quality, extraction_status
+                ) values (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, 1.0, NULL, ?, ?, 'manual_override', 1.0, 'resolved', 'oral_confirmed', '[]', ?, ?, 'done')
+                """,
+                (
+                    transaction_uid,
+                    source,
+                    payment_app,
+                    amount,
+                    direction,
+                    status,
+                    paid_at,
+                    merchant,
+                    thing,
+                    category,
+                    thing,
+                    payment_method,
+                    card_last4,
+                    trace_text,
+                    now,
+                    now,
+                    tx_quality,
+                ),
+            )
+        except sqlite3.IntegrityError:
+            if draft_id:
+                evidence = transaction_evidence(transaction_uid)
+                if evidence is not None:
+                    evidence["created"] = False
+                    return evidence
+            raise
+        if direction == "outflow" and tx_quality == "ok":
+            remember_merchant_classification(
+                conn,
+                merchant=merchant,
+                category=category,
+                thing=thing,
+                confidence=1.0,
+                source="manual_override",
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    evidence = transaction_evidence(transaction_uid)
+    if evidence is None:
+        return {"ok": False, "code": "not_found", "answer": "入账后未能读取交易记录。"}
+    evidence["created"] = True
+    return evidence
+
+
+def _post_entry_facts(tx: dict, budgets: dict | None = None) -> dict:
+    amount = round(float(tx.get("amount") or 0), 2)
+    direction = str(tx.get("direction") or "outflow")
+    category = str(tx.get("category") or "uncategorized")
+    merchant = str(tx.get("merchant") or tx.get("thing") or "这笔消费").strip()
+    thing = str(tx.get("thing") or "").strip()
+    paid_at_str = str(tx.get("paid_at") or ledger_now_iso())
+    paid_dt = parse_paid_at(paid_at_str) or ledger_now()
+
+    day_start = paid_dt.replace(hour=0, minute=0, second=0, microsecond=0)
+    day_end = day_start + timedelta(days=1)
+    month_start = paid_dt.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    if month_start.month == 12:
+        month_end = month_start.replace(year=month_start.year + 1, month=1)
+    else:
+        month_end = month_start.replace(month=month_start.month + 1)
+
+    labels = category_labels(ledger_db())
+    cat_name = labels.get(category, category or "未分类")
+
+    day_summary = _tool_query_spending_summary({
+        "start_date": day_start.isoformat(timespec="seconds"),
+        "end_date": day_end.isoformat(timespec="seconds"),
+    }).get("summary", {})
+    month_cat_rows = _tool_query_spending_summary({
+        "start_date": month_start.isoformat(timespec="seconds"),
+        "end_date": month_end.isoformat(timespec="seconds"),
+        "group_by": "category",
+    }).get("rows", [])
+
+    day_total = round(float(day_summary.get("total_outflow_cny") or 0), 2)
+    day_count = int(day_summary.get("outflow_transaction_count") or 0)
+    cat_row = next((r for r in month_cat_rows if r.get("group") == category), None)
+    month_cat_count = int((cat_row or {}).get("outflow_count") or 0)
+    month_cat_total = round(float((cat_row or {}).get("outflow_cny") or 0), 2)
+
+    # 演示模式未真实写库时，把当前预览入账的这一笔计入口径，保证点评数字与画面一致
+    if DEMO_MODE and direction == "outflow" and amount > 0:
+        day_total = round(day_total + amount, 2)
+        day_count += 1
+        month_cat_count += 1
+        month_cat_total = round(month_cat_total + amount, 2)
+
+    clean_budgets = sanitized_budgets(budgets)
+    day_budget = float(clean_budgets.get("day") or 0)
+    month_budget = float(clean_budgets.get("month") or 0)
+    is_today = paid_dt.date() == ledger_now().date()
+    is_late_night_food = (
+        direction == "outflow"
+        and category in READY_FOOD_DRINK_CATEGORIES
+        and (paid_dt.hour >= 22 or paid_dt.hour < 5)
+    )
+    return {
+        "amount_cny": amount,
+        "direction": direction,
+        "merchant": merchant,
+        "thing": thing,
+        "category": category,
+        "category_name": cat_name,
+        "paid_at": paid_dt.isoformat(timespec="seconds"),
+        "hour": paid_dt.hour,
+        "is_today": is_today,
+        "is_late_night_food": is_late_night_food,
+        "day_outflow_total_cny": day_total,
+        "day_outflow_count": day_count,
+        "month_category_count": month_cat_count,
+        "month_category_total_cny": month_cat_total,
+        "day_budget_cny": day_budget if day_budget > 0 else None,
+        "day_budget_remaining_cny": round(day_budget - day_total, 2) if day_budget > 0 else None,
+        "month_budget_cny": month_budget if month_budget > 0 else None,
+    }
+
+
+def _fallback_post_entry_comment(facts: dict) -> str:
+    amount = facts["amount_cny"]
+    cat_name = facts["category_name"]
+    if facts["direction"] == "inflow":
+        return f"这笔 ¥{amount:.2f} 收入已记妥，不会混入日常支出统计。"
+
+    cat_count = facts["month_category_count"]
+    cat_total = facts["month_category_total_cny"]
+    if facts["is_late_night_food"]:
+        return f"深夜这笔 ¥{amount:.2f} 已归入{cat_name}（当月第 {cat_count} 笔，累计 ¥{cat_total:.2f}），吃完早点休息。"
+
+    rem = facts["day_budget_remaining_cny"]
+    if facts["is_today"] and rem is not None:
+        if rem >= 0:
+            return f"已归入{cat_name}（本月第 {cat_count} 笔）；今日共支出 ¥{facts['day_outflow_total_cny']:.2f}，日预算还剩 ¥{rem:.2f}。"
+        return f"已归入{cat_name}（本月第 {cat_count} 笔）；今日支出 ¥{facts['day_outflow_total_cny']:.2f}，已超日预算 ¥{abs(rem):.2f}。"
+
+    date_prefix = "今日" if facts["is_today"] else facts["paid_at"][:10]
+    return f"已记妥，{date_prefix}已支出 ¥{facts['day_outflow_total_cny']:.2f}；本月{cat_name}第 {cat_count} 笔（累计 ¥{cat_total:.2f}）。"
+
+
+def generate_post_entry_comment(tx: dict | None, budgets: dict | None = None) -> dict:
+    """入账成功后生成一句 25~50 字、忠于最新账本数字的简短 CFO 点评。"""
+    if not isinstance(tx, dict) or not tx.get("amount"):
+        return {"ok": False, "code": "invalid_transaction", "comment": ""}
+
+    facts = _post_entry_facts(tx, budgets)
+    api_key = os.environ.get("DEEPSEEK_API_KEY")
+    if not api_key:
+        return {"ok": True, "model": "local", "comment": _fallback_post_entry_comment(facts)}
+
+    system = (
+        "你是用户的私人 CFO Agent。用户刚刚确认入账了一笔账单，请基于给定的最新权威统计，"
+        "回一句简短、自然、有温度又有分寸的账后点评（严格控制在 1 句话、24 到 52 个汉字以内，不要换行、不要列表、不要标题）。"
+        "要求：1. 必须带 1 到 2 个真实数据锚点（如本月该分类第几笔/累计多少，或今日预算还剩/超了多少）；"
+        "2. 若 is_late_night_food 为 true，可顺带一句温和的晚间休息提醒；"
+        "3. 若 direction 为 inflow，只确认入账且不混入支出口径；"
+        "4. 严禁编造 JSON 之外的数字，严禁说教或使用“温馨提示/根据数据”等模板腔。"
+    )
+    request_body = {
+        "model": DEEPSEEK_MODEL,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": json.dumps(facts, ensure_ascii=False)},
+        ],
+        "temperature": 0.45,
+        "max_tokens": 110,
+        "stream": False,
+    }
+    req = urllib.request.Request(
+        f"{DEEPSEEK_BASE_URL}/chat/completions",
+        data=json.dumps(request_body, ensure_ascii=False).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=8.0) as response:
+            data = json.loads(response.read().decode("utf-8"))
+        comment = " ".join(str(data.get("choices", [{}])[0].get("message", {}).get("content") or "").split()).strip()
+        if comment:
+            return {"ok": True, "model": data.get("model", DEEPSEEK_MODEL), "comment": comment}
+    except Exception:
+        pass
+    return {"ok": True, "model": "fallback", "comment": _fallback_post_entry_comment(facts)}
 
 
 def _safe_related_ocr_path(image_path: str | None) -> Path | None:
@@ -2804,6 +3497,10 @@ class CFORequestHandler(SimpleHTTPRequestHandler):
                 self.send_json({"ok": False, "answer": safe_error_message("账单人格报告读取失败", exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
             return
 
+        if path == "/api/voice/status":
+            self.send_json(asr_providers.asr_status())
+            return
+
         if path == "/api/transaction-evidence":
             transaction_uid = parse_qs(parsed_url.query).get("uid", [""])[0]
             try:
@@ -2915,6 +3612,71 @@ class CFORequestHandler(SimpleHTTPRequestHandler):
                 self.send_json({"ok": False, "answer": safe_error_message("新建常问失败", exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
             return
 
+        if path == "/api/voice/transcribe":
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+            if length <= 0 or length > asr_providers.MAX_AUDIO_BYTES:
+                self.discard_request_body(length)
+                too_large = length > asr_providers.MAX_AUDIO_BYTES
+                self.send_json(
+                    {
+                        "ok": False,
+                        "code": "audio_too_large" if too_large else "empty_audio",
+                        "answer": "录音文件过大，单条口述请控制在 60 秒以内。" if too_large else "没有收到语音数据。",
+                    },
+                    status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE if too_large else HTTPStatus.BAD_REQUEST,
+                )
+                return
+            audio_body = self.rfile.read(length)
+            try:
+                text = asr_providers.transcribe_wav(audio_body)
+                self.send_json({"ok": True, "text": text, "provider": asr_providers.provider_name()})
+            except ASRError as exc:
+                self.send_json({"ok": False, "code": exc.code, "answer": str(exc)}, status=HTTPStatus(exc.status))
+            except Exception as exc:
+                self.send_json(
+                    {"ok": False, "code": "asr_failed", "answer": safe_error_message("语音识别失败", exc)},
+                    status=HTTPStatus.INTERNAL_SERVER_ERROR,
+                )
+            return
+
+        if path == "/api/transaction-create":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length > MAX_REQUEST_BODY_BYTES:
+                    self.send_json({"ok": False, "answer": "请求内容过长。"}, status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+                    return
+                payload = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+                result = create_manual_transaction(payload)
+                status = (
+                    (HTTPStatus.CREATED if result.get("created") else HTTPStatus.OK)
+                    if result.get("ok")
+                    else (HTTPStatus.FORBIDDEN if result.get("code") == "demo_readonly" else HTTPStatus.BAD_REQUEST)
+                )
+                self.send_json(result, status=status)
+            except json.JSONDecodeError:
+                self.send_json({"ok": False, "answer": "请求格式不是合法 JSON。"}, status=HTTPStatus.BAD_REQUEST)
+            except Exception as exc:
+                self.send_json({"ok": False, "answer": safe_error_message("创建交易失败", exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+            return
+
+        if path == "/api/transaction-comment":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length > MAX_REQUEST_BODY_BYTES:
+                    self.send_json({"ok": False, "answer": "请求内容过长。"}, status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+                    return
+                payload = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+                result = generate_post_entry_comment(payload.get("transaction"), payload.get("budgets"))
+                self.send_json(result, status=HTTPStatus.OK if result.get("ok") else HTTPStatus.BAD_REQUEST)
+            except json.JSONDecodeError:
+                self.send_json({"ok": False, "answer": "请求格式不是合法 JSON。"}, status=HTTPStatus.BAD_REQUEST)
+            except Exception as exc:
+                self.send_json({"ok": False, "comment": ""}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+            return
+
         if path == "/api/transaction-edit":
             try:
                 length = int(self.headers.get("Content-Length", "0"))
@@ -2991,13 +3753,14 @@ class CFORequestHandler(SimpleHTTPRequestHandler):
             }
             history = payload.get("history") if isinstance(payload.get("history"), list) else []
             budgets = sanitized_budgets(payload.get("budgets"))
+            voice_entry = bool(payload.get("voice_entry"))
             if not message:
                 self.send_json({"ok": False, "answer": "请输入问题。"}, status=HTTPStatus.BAD_REQUEST)
                 return
             if len(message) > MAX_CHAT_MESSAGE_CHARS:
                 self.send_json({"ok": False, "answer": f"问题太长了，请控制在 {MAX_CHAT_MESSAGE_CHARS} 个字以内。"}, status=HTTPStatus.BAD_REQUEST)
                 return
-            self.send_json(call_deepseek(message, period, history, budgets, custom_range))
+            self.send_json(call_deepseek(message, period, history, budgets, custom_range, voice_entry=voice_entry))
         except json.JSONDecodeError:
             self.send_json({"ok": False, "answer": "请求格式不是合法 JSON。"}, status=HTTPStatus.BAD_REQUEST)
         except Exception as exc:
@@ -3110,6 +3873,16 @@ def _warm_up_ocr() -> None:
         print(f"[CFO] OCR 预热失败：{type(exc).__name__}: {str(exc)[:200]}")
 
 
+def _warm_up_asr() -> None:
+    try:
+        provider = asr_providers.provider_name()
+        warmed = asr_providers.warm_up()
+        if warmed:
+            print(f"[CFO] ASR 后端：{provider}，离线语音模型已预热")
+    except Exception as exc:  # 预热失败不挡启动
+        print(f"[CFO] ASR 预热跳过：{type(exc).__name__}: {str(exc)[:200]}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Serve Jeanz CFO web app with live SQLite-backed data.")
     parser.add_argument("--host", default="127.0.0.1")
@@ -3119,8 +3892,9 @@ def main() -> None:
     if DEMO_MODE:
         ensure_ledger_schema(DEMO_LEDGER)
     else:
-        # 后台加载 OCR 模型，不拖慢启动；续跑的截图任务会在锁上等它加载完
+        # 后台加载 OCR 与已缓存的离线语音模型，不拖慢启动
         threading.Thread(target=_warm_up_ocr, name="cfo-ocr-warmup", daemon=True).start()
+        threading.Thread(target=_warm_up_asr, name="cfo-asr-warmup", daemon=True).start()
         # 上次进程可能是在分类跑到一半时挂的，那些行会一直停在 pending。
         # 启动时把每个账本都收一次尾，保证界面上不会留着「识别中」。
         users = ACCOUNTS.list_users()

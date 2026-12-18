@@ -86,10 +86,12 @@ def build_payload(db_path: Path | str | None = None) -> dict:
     )
     parse_warnings = "parse_warnings" if "parse_warnings" in columns else "'[]' as parse_warnings"
     reviewed_at = "reviewed_at" if "reviewed_at" in columns else "null as reviewed_at"
+    tx_source = "t.source" if "source" in columns else "'legacy' as source"
     rows = conn.execute(
         f"""
         select
             transaction_uid,
+            {tx_source},
             payment_app,
             amount,
             direction,
