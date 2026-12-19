@@ -6105,6 +6105,9 @@ function setChatBusy(busy) {
   document.querySelectorAll(".quick-prompts button").forEach((node) => {
     node.disabled = busy;
   });
+  document.querySelectorAll("[data-card-followup]").forEach((node) => {
+    node.disabled = busy;
+  });
 }
 
 function syncChatInputHeight(input = $("chatInput")) {
@@ -6143,6 +6146,412 @@ function clearChatSession() {
   showToast("会话已清空，随时可以继续提问");
 }
 
+/* --------------------- CFO 对话结构化金融卡片渲染 --------------------- */
+
+function formatCardMetricHtml(metric) {
+  if (!metric) return "--";
+  if (metric.format === "currency") {
+    return escapeHtml(formatMoney(metric.value));
+  }
+  if (metric.format === "count") {
+    const unit = metric.unit ? `<span class="cfo-kpi-unit">${escapeHtml(metric.unit)}</span>` : "";
+    return `${escapeHtml(String(metric.value ?? 0))}${unit}`;
+  }
+  return escapeHtml(String(metric.value ?? "--"));
+}
+
+function formatCardTxTime(isoValue) {
+  if (!isoValue) return "";
+  const parts = formatDraftTimeParts(isoValue);
+  return [parts.dayLabel, parts.clock].filter(Boolean).join(" ");
+}
+
+function renderSpendingOverviewCardHtml(card) {
+  const metrics = Array.isArray(card.metrics) ? card.metrics : [];
+  const bars = Array.isArray(card.bars) ? card.bars : [];
+  const budget = card.budget && card.budget.limit_cny > 0 ? card.budget : null;
+  const maxBarAmount = Math.max(...bars.map((item) => Number(item.amount_cny) || 0), 0);
+
+  const metricsHtml = metrics
+    .map(
+      (m) => `
+        <div class="cfo-kpi-item is-tone-${escapeHtml(m.tone || "default")}">
+          <span class="cfo-kpi-label">${escapeHtml(m.label || "")}</span>
+          <strong class="cfo-kpi-value num">${formatCardMetricHtml(m)}</strong>
+        </div>`,
+    )
+    .join("");
+
+  const budgetHtml = budget
+    ? (() => {
+        const status = budget.status || "healthy";
+        const ratio = clamp((Number(budget.usage_pct) || 0) / 100, 0, 1);
+        const tailText =
+          budget.remaining_cny < 0
+            ? `超支 ${formatMoney(Math.abs(budget.remaining_cny))}`
+            : `剩 ${formatMoney(budget.remaining_cny)}`;
+        return `
+          <div class="cfo-mini-budget is-${escapeHtml(status)}">
+            <div class="cfo-mini-budget-row">
+              <span>${escapeHtml(budget.label || "预算")} · <strong class="num">${escapeHtml(String(budget.usage_pct))}%</strong></span>
+              <span class="num">${escapeHtml(tailText)}</span>
+            </div>
+            <div class="cfo-mini-budget-track" aria-hidden="true">
+              <span class="cfo-mini-budget-fill" style="--ratio:${ratio.toFixed(4)}"></span>
+            </div>
+          </div>`;
+      })()
+    : "";
+
+  const barsHtml = bars.length
+    ? `<div class="cfo-bar-list">${bars
+        .map((bar, idx) => {
+          const isCategory = bar.kind === "category" && bar.id;
+          const cat = isCategory ? categoryById(bar.id) : null;
+          const barColor = isCategory ? categoryColor(bar.id) : "var(--jade-7)";
+          const ratio = maxBarAmount > 0 ? clamp((Number(bar.amount_cny) || 0) / maxBarAmount, 0.04, 1) : 0;
+          const countBadge = bar.count ? `<span class="cfo-bar-count num">${escapeHtml(String(bar.count))} 笔</span>` : "";
+          const iconHtml = isCategory
+            ? `<span class="cfo-bar-icon" style="--bar-color:${barColor}">${categoryIcon(cat?.icon_key)}</span>`
+            : `<span class="cfo-bar-dot" style="--bar-color:${barColor}" aria-hidden="true"></span>`;
+          const followup = bar.followup_question ? `data-card-followup="${escapeHtml(bar.followup_question)}"` : "disabled";
+          return `
+            <button class="cfo-bar-row" type="button" ${followup} style="--bar-color:${barColor};--bar-index:${idx}">
+              <span class="cfo-bar-meta">
+                <span class="cfo-bar-left">
+                  ${iconHtml}
+                  <span class="cfo-bar-name">${escapeHtml(bar.label || "未分类")}</span>
+                  ${countBadge}
+                </span>
+                <span class="cfo-bar-right num">
+                  <strong>${escapeHtml(formatMoney(bar.amount_cny))}</strong>
+                  <span class="cfo-bar-share">${escapeHtml(String(bar.share_pct ?? 0))}%</span>
+                </span>
+              </span>
+              <span class="cfo-bar-track" aria-hidden="true">
+                <span class="cfo-bar-fill" style="--ratio:${ratio.toFixed(4)}"></span>
+              </span>
+            </button>`;
+        })
+        .join("")}</div>`
+    : "";
+
+  const footnoteHtml = card.footnote ? `<p class="cfo-card-foot">${escapeHtml(card.footnote)}</p>` : "";
+
+  return `
+    <section class="cfo-card cfo-card-overview" aria-label="${escapeHtml(card.title || "消费概况")}">
+      <header class="cfo-card-head">
+        <h3>${escapeHtml(card.title || "消费概况")}</h3>
+        ${card.period_label ? `<span class="cfo-card-pill">${escapeHtml(card.period_label)}</span>` : ""}
+      </header>
+      <div class="cfo-kpi-grid" data-cols="${Math.min(Math.max(metrics.length, 1), 3)}">${metricsHtml}</div>
+      ${budgetHtml}
+      ${barsHtml}
+      ${footnoteHtml}
+    </section>`;
+}
+
+function renderBudgetPaceCardHtml(card) {
+  if (!card.configured) {
+    const action = card.action || {};
+    return `
+      <section class="cfo-card cfo-card-budget is-unconfigured" aria-label="${escapeHtml(card.title || "预算状态")}">
+        <header class="cfo-card-head">
+          <h3>${escapeHtml(card.title || "预算状态")}</h3>
+          ${card.period_label ? `<span class="cfo-card-pill">${escapeHtml(card.period_label)}</span>` : ""}
+        </header>
+        <div class="cfo-budget-empty">
+          <div class="cfo-budget-empty-copy">
+            <span class="cfo-kpi-label">${escapeHtml(card.period_label || "本期")}已支出</span>
+            <strong class="cfo-kpi-value num">${escapeHtml(formatMoney(card.spent_cny || 0))}</strong>
+          </div>
+          ${
+            action.target
+              ? `<button class="btn btn-primary btn-sm cfo-card-cta" type="button" data-open-modal="${escapeHtml(action.target)}">${ph("sliders-horizontal")}<span>${escapeHtml(action.label || "去设置预算")}</span></button>`
+              : ""
+          }
+        </div>
+        ${card.footnote ? `<p class="cfo-card-foot">${escapeHtml(card.footnote)}</p>` : ""}
+      </section>`;
+  }
+
+  const status = card.status || "healthy";
+  const statusLabel = { healthy: "节奏健康", warning: "接近上限", over: "已超预算" }[status] || "追踪中";
+  const ratio = clamp((Number(card.usage_pct) || 0) / 100, 0, 1);
+  const metrics = Array.isArray(card.metrics) ? card.metrics : [];
+  const drivers = Array.isArray(card.drivers) ? card.drivers : [];
+
+  const metricsHtml = metrics
+    .map(
+      (m) => `
+        <div class="cfo-kpi-item is-tone-${escapeHtml(m.tone || "default")}">
+          <span class="cfo-kpi-label">${escapeHtml(m.label || "")}</span>
+          <strong class="cfo-kpi-value num">${formatCardMetricHtml(m)}</strong>
+        </div>`,
+    )
+    .join("");
+
+  const driversHtml = drivers.length
+    ? `<div class="cfo-driver-row">
+        <span class="cfo-driver-title">主要消耗</span>
+        <div class="cfo-driver-chips">${drivers
+          .map((d) => {
+            const color = categoryColor(d.id);
+            const followup = d.followup_question ? `data-card-followup="${escapeHtml(d.followup_question)}"` : "disabled";
+            return `
+              <button class="cfo-driver-chip" type="button" ${followup} style="--bar-color:${color}">
+                <span class="cfo-bar-dot" style="--bar-color:${color}" aria-hidden="true"></span>
+                <span>${escapeHtml(d.label)}</span>
+                <strong class="num">${escapeHtml(formatMoney(d.amount_cny))}</strong>
+              </button>`;
+          })
+          .join("")}</div>
+      </div>`
+    : "";
+
+  return `
+    <section class="cfo-card cfo-card-budget is-${escapeHtml(status)}" aria-label="${escapeHtml(card.title || "预算进度")}">
+      <header class="cfo-card-head">
+        <h3>${escapeHtml(card.title || "预算进度")}</h3>
+        <span class="cfo-status-badge is-${escapeHtml(status)}">${escapeHtml(statusLabel)}</span>
+      </header>
+      <div class="cfo-budget-hero">
+        <div class="cfo-budget-hero-nums">
+          <strong class="cfo-budget-pct num">${escapeHtml(String(card.usage_pct ?? 0))}%</strong>
+          <span class="cfo-budget-cap num">/ ${escapeHtml(formatMoney(card.limit_cny || 0))}</span>
+        </div>
+        <div class="cfo-budget-track" aria-hidden="true">
+          <span class="cfo-budget-fill" style="--ratio:${ratio.toFixed(4)}"></span>
+          <span class="cfo-budget-tick" title="80% 预警线"></span>
+        </div>
+      </div>
+      <div class="cfo-kpi-grid" data-cols="${Math.min(Math.max(metrics.length, 1), 3)}">${metricsHtml}</div>
+      ${driversHtml}
+      ${card.footnote ? `<p class="cfo-card-foot">${escapeHtml(card.footnote)}</p>` : ""}
+    </section>`;
+}
+
+function renderTransactionSpotlightCardHtml(card) {
+  const summary = card.summary || {};
+  const txs = Array.isArray(card.transactions) ? card.transactions : [];
+  const summaryParts = [
+    `合计 <strong class="num">${escapeHtml(formatMoney(summary.total_cny || 0))}</strong>`,
+    `均价 <strong class="num">${escapeHtml(formatMoney(summary.avg_cny || 0))}</strong>`,
+  ];
+  if (summary.share_pct !== null && summary.share_pct !== undefined && summary.share_pct > 0) {
+    summaryParts.push(`占本期 <strong class="num">${escapeHtml(String(summary.share_pct))}%</strong>`);
+  }
+
+  const rowsHtml = txs
+    .map((tx) => {
+      const cat = categoryById(tx.category);
+      const color = categoryColor(tx.category);
+      const uid = tx.transaction_uid || "";
+      const timeText = formatCardTxTime(tx.paid_at);
+      const subParts = [
+        tx.thing && tx.thing !== tx.merchant ? tx.thing : tx.category_name,
+        timeText,
+      ].filter(Boolean);
+      return `
+        <button
+          class="cfo-tx-row ${tx.is_top ? "is-top" : ""}"
+          type="button"
+          ${uid ? `data-open-tx-evidence="${escapeHtml(uid)}"` : "disabled"}
+        >
+          <span class="cfo-tx-icon" style="--category-color:${color}">${categoryIcon(cat?.icon_key)}</span>
+          <span class="cfo-tx-copy">
+            <span class="cfo-tx-title-line">
+              <span class="cfo-tx-merchant">${escapeHtml(tx.merchant || "未识别商户")}</span>
+              ${tx.is_top ? '<span class="cfo-tx-top-tag">最高</span>' : ""}
+            </span>
+            <span class="cfo-tx-sub">${escapeHtml(subParts.join(" · "))}</span>
+          </span>
+          <span class="cfo-tx-right">
+            <strong class="cfo-tx-amount num">-${escapeHtml(formatMoney(tx.amount_cny || 0))}</strong>
+            ${uid ? `<span class="cfo-tx-caret" aria-hidden="true">${ph("caret-right")}</span>` : ""}
+          </span>
+        </button>`;
+    })
+    .join("");
+
+  return `
+    <section class="cfo-card cfo-card-transactions" aria-label="${escapeHtml(card.title || "账单明细")}">
+      <header class="cfo-card-head">
+        <h3>${escapeHtml(card.title || "账单明细")}</h3>
+        <span class="cfo-card-pill num">${escapeHtml(card.period_label && card.period_label.startsWith("Top ") ? card.period_label : `${summary.count || txs.length} 笔`)}</span>
+      </header>
+      <div class="cfo-tx-summary">${summaryParts.join('<span class="cfo-dot-sep" aria-hidden="true">·</span>')}</div>
+      <div class="cfo-tx-list">${rowsHtml}</div>
+      ${card.footnote ? `<p class="cfo-card-foot">${escapeHtml(card.footnote)}</p>` : ""}
+    </section>`;
+}
+
+function renderPeriodComparisonCardHtml(card) {
+  const trend = card.trend || "flat";
+  const deltaPctText =
+    card.delta_pct !== null && card.delta_pct !== undefined
+      ? `${card.delta_pct > 0 ? "+" : ""}${card.delta_pct}%`
+      : trend === "up"
+        ? "新增支出"
+        : trend === "down"
+          ? "清零"
+          : "持平";
+  const trendIcon = trend === "up" ? ph("trend-up") : trend === "down" ? ph("trend-down") : "";
+  const cur = card.current || {};
+  const prev = card.previous || {};
+  const movers = Array.isArray(card.movers) ? card.movers : [];
+
+  const moversHtml = movers.length
+    ? `<div class="cfo-cmp-list">
+        <div class="cfo-cmp-legend">
+          <span>变动最大分类</span>
+          <span class="cfo-cmp-legend-keys">
+            <i><b class="is-cur"></b>${escapeHtml(cur.label || "本期")}</i>
+            <i><b class="is-prev"></b>${escapeHtml(prev.label || "上期")}</i>
+          </span>
+        </div>
+        ${movers
+          .map((m) => {
+            const color = categoryColor(m.id);
+            const delta = Number(m.delta_cny) || 0;
+            const deltaTone = delta > 0.01 ? "up" : delta < -0.01 ? "down" : "flat";
+            const deltaSign = delta > 0 ? "+" : delta < 0 ? "-" : "";
+            const curRatio = clamp(Number(m.current_ratio) || 0, m.current_cny > 0 ? 0.04 : 0, 1);
+            const prevRatio = clamp(Number(m.previous_ratio) || 0, m.previous_cny > 0 ? 0.04 : 0, 1);
+            return `
+              <div class="cfo-cmp-item" style="--bar-color:${color}">
+                <div class="cfo-cmp-item-head">
+                  <span class="cfo-cmp-name">
+                    <span class="cfo-bar-dot" style="--bar-color:${color}" aria-hidden="true"></span>
+                    <span>${escapeHtml(m.label || "未分类")}</span>
+                  </span>
+                  <span class="cfo-cmp-delta is-${deltaTone} num">${deltaSign}${escapeHtml(formatMoney(Math.abs(delta)))}</span>
+                </div>
+                <div class="cfo-cmp-bars">
+                  <div class="cfo-cmp-bar-row">
+                    <span class="cfo-cmp-track"><span class="cfo-cmp-fill is-cur" style="--ratio:${curRatio.toFixed(4)}"></span></span>
+                    <span class="cfo-cmp-val num">${escapeHtml(formatMoney(m.current_cny || 0))}</span>
+                  </div>
+                  <div class="cfo-cmp-bar-row">
+                    <span class="cfo-cmp-track"><span class="cfo-cmp-fill is-prev" style="--ratio:${prevRatio.toFixed(4)}"></span></span>
+                    <span class="cfo-cmp-val is-prev num">${escapeHtml(formatMoney(m.previous_cny || 0))}</span>
+                  </div>
+                </div>
+              </div>`;
+          })
+          .join("")}
+      </div>`
+    : "";
+
+  return `
+    <section class="cfo-card cfo-card-comparison" aria-label="${escapeHtml(card.title || "跨期对比")}">
+      <header class="cfo-card-head">
+        <h3>${escapeHtml(card.title || "跨期对比")}</h3>
+        <span class="cfo-delta-badge is-${escapeHtml(trend)} num">${trendIcon}<span>${escapeHtml(deltaPctText)}</span></span>
+      </header>
+      <div class="cfo-cmp-hero">
+        <div class="cfo-cmp-col is-current">
+          <span class="cfo-kpi-label">${escapeHtml(cur.label || "本期")}</span>
+          <strong class="cfo-kpi-value num">${escapeHtml(formatMoney(cur.total_cny || 0))}</strong>
+          <small class="num">${escapeHtml(String(cur.count || 0))} 笔</small>
+        </div>
+        <div class="cfo-cmp-col is-previous">
+          <span class="cfo-kpi-label">${escapeHtml(prev.label || "对比期")}</span>
+          <strong class="cfo-kpi-value num">${escapeHtml(formatMoney(prev.total_cny || 0))}</strong>
+          <small class="num">${escapeHtml(String(prev.count || 0))} 笔</small>
+        </div>
+      </div>
+      ${moversHtml}
+      ${card.footnote ? `<p class="cfo-card-foot">${escapeHtml(card.footnote)}</p>` : ""}
+    </section>`;
+}
+
+function renderRhythmSignalsCardHtml(card) {
+  const slots = Array.isArray(card.slots) ? card.slots : [];
+  const signals = Array.isArray(card.signals) ? card.signals : [];
+  const late = card.late_night || {};
+
+  const slotsHtml = slots.length
+    ? `<div class="cfo-slot-chart" style="--slot-count:${slots.length}">${slots
+        .map((s) => {
+          const ratio = clamp(Number(s.bar_ratio) || 0, s.count > 0 ? 0.12 : 0.04, 1);
+          const isLateActive = Boolean(s.is_late && s.count > 0);
+          return `
+            <div class="cfo-slot-col ${isLateActive ? "is-late" : ""} ${s.count === 0 ? "is-empty" : ""}">
+              <span class="cfo-slot-count num">${escapeHtml(String(s.count || 0))}笔</span>
+              <span class="cfo-slot-bar-wrap" aria-hidden="true">
+                <span class="cfo-slot-bar" style="--ratio:${ratio.toFixed(4)}"></span>
+              </span>
+              <span class="cfo-slot-label">${escapeHtml(s.short_label || "")}</span>
+              <span class="cfo-slot-amt num">${s.amount_cny > 0 ? escapeHtml(formatMoneyShort(s.amount_cny)) : "--"}</span>
+            </div>`;
+        })
+        .join("")}</div>`
+    : "";
+
+  const lateBanner =
+    late.count > 0
+      ? `<div class="cfo-rhythm-callout">
+          <span class="cfo-rhythm-dot" aria-hidden="true"></span>
+          <span>夜间餐饮/饮品 <strong class="num">${escapeHtml(String(late.count))} 笔</strong>（<strong class="num">${escapeHtml(formatMoney(late.amount_cny || 0))}</strong>，占饮食 <span class="num">${escapeHtml(String(late.share_pct || 0))}%</span>）</span>
+        </div>`
+      : "";
+
+  const signalsHtml = signals.length
+    ? `<div class="cfo-signal-tags">${signals
+        .map(
+          (sig) =>
+            `<span class="cfo-signal-tag">${escapeHtml(sig.label)} <strong class="num">${escapeHtml(String(sig.count))} 笔</strong></span>`,
+        )
+        .join("")}</div>`
+    : "";
+
+  return `
+    <section class="cfo-card cfo-card-rhythm" aria-label="${escapeHtml(card.title || "消费节奏")}">
+      <header class="cfo-card-head">
+        <h3>${escapeHtml(card.title || "消费时段与节奏")}</h3>
+        ${card.period_label ? `<span class="cfo-card-pill">${escapeHtml(card.period_label)}</span>` : ""}
+      </header>
+      ${slotsHtml}
+      ${lateBanner}
+      ${signalsHtml}
+      ${card.footnote ? `<p class="cfo-card-foot">${escapeHtml(card.footnote)}</p>` : ""}
+    </section>`;
+}
+
+function renderCfoCardHtml(card) {
+  if (!card || typeof card !== "object") return "";
+  switch (card.type) {
+    case "spending_overview":
+      return renderSpendingOverviewCardHtml(card);
+    case "budget_pace":
+      return renderBudgetPaceCardHtml(card);
+    case "transaction_spotlight":
+      return renderTransactionSpotlightCardHtml(card);
+    case "period_comparison":
+      return renderPeriodComparisonCardHtml(card);
+    case "rhythm_signals":
+      return renderRhythmSignalsCardHtml(card);
+    default:
+      return "";
+  }
+}
+
+function mountCfoCards(messageNode, cards) {
+  const validHtml = (cards || []).map(renderCfoCardHtml).filter(Boolean);
+  if (!validHtml.length) return false;
+  const bubble = messageNode.querySelector(".message-bubble");
+  if (!bubble) return false;
+
+  messageNode.classList.add("has-cfo-cards");
+  bubble.hidden = false;
+  const cardStack = document.createElement("div");
+  cardStack.className = "cfo-card-stack";
+  cardStack.innerHTML = validHtml.join("");
+  bubble.appendChild(cardStack);
+  return true;
+}
+
 async function askCfoAgent(question, history, { scoped = true, voiceEntry = false } = {}) {
   // 不跟随顶栏时段时按「全部」发：服务端注入的就是整本账的汇总，
   // 时间范围完全交给问题文字，模型不会再被一个没人要求的「本周」带偏。
@@ -6166,9 +6575,11 @@ async function askCfoAgent(question, history, { scoped = true, voiceEntry = fals
   const data = await response.json();
   if (!response.ok) throw new Error(data.answer || `请求失败：HTTP ${response.status}`);
   const drafts = Array.isArray(data.drafts) ? data.drafts : [];
+  const cards = Array.isArray(data.cards) ? data.cards : [];
   return {
     answer: String(data.answer || "").trim(),
     drafts,
+    cards,
   };
 }
 
@@ -6187,9 +6598,10 @@ async function submitQuestion(question, { scoped = true, voiceEntry = false } = 
     voiceEntry ? "正在整理账单草稿" : "正在读取账本并生成回答",
     { save: false, thinking: true },
   );
+  let renderedCards = false;
   try {
-    const { answer, drafts } = await askCfoAgent(question, priorHistory, { scoped, voiceEntry });
-    if (drafts.length && !answer) {
+    const { answer, drafts, cards } = await askCfoAgent(question, priorHistory, { scoped, voiceEntry });
+    if (drafts.length && !answer && !cards.length) {
       mountBillDraftNode(thinkingNode, drafts[0]);
       for (const extraDraft of drafts.slice(1)) {
         addBillDraftMessage(extraDraft);
@@ -6200,17 +6612,28 @@ async function submitQuestion(question, { scoped = true, voiceEntry = false } = 
       state.chatHistory.push({ role: "assistant", content: `[已生成待确认账单草稿：${summaryLine}]` });
       state.chatHistory = state.chatHistory.slice(-12);
     } else {
-      const displayAnswer = answer || "模型没有返回可展示的内容，请再问一次。";
+      const displayAnswer = answer || (cards.length ? "" : "模型没有返回可展示的内容，请再问一次。");
       thinkingNode.classList.remove("thinking-message");
       thinkingNode.classList.toggle("document-message", messageUsesDocumentLayout(displayAnswer));
       const bubble = thinkingNode.querySelector(".message-bubble");
+      bubble.hidden = false;
       bubble.innerHTML = "";
-      const body = document.createElement("div");
-      body.className = "message-body";
-      bubble.appendChild(body);
-      setMessageContent(body, "agent", displayAnswer, { split: true });
-      state.chatHistory.push({ role: "assistant", content: displayAnswer });
-      state.chatHistory = state.chatHistory.slice(-12);
+      if (displayAnswer) {
+        const body = document.createElement("div");
+        body.className = "message-body";
+        bubble.appendChild(body);
+        setMessageContent(body, "agent", displayAnswer, { split: true });
+      }
+      if (cards.length) {
+        renderedCards = mountCfoCards(thinkingNode, cards);
+      }
+      const historySummary =
+        displayAnswer ||
+        cards.map((c) => `[${c.title || "财务卡片"}]`).join(" ");
+      if (historySummary) {
+        state.chatHistory.push({ role: "assistant", content: historySummary });
+        state.chatHistory = state.chatHistory.slice(-12);
+      }
       for (const draft of drafts) {
         addBillDraftMessage(draft);
       }
@@ -6230,8 +6653,18 @@ async function submitQuestion(question, { scoped = true, voiceEntry = false } = 
     state.chatHistory = state.chatHistory.slice(-12);
   } finally {
     setChatBusy(false);
-    followChatToLatest();
-    updateChatLatestButton();
+    if (renderedCards) {
+      const list = $("chatMessages");
+      if (list) {
+        requestAnimationFrame(() => {
+          list.scrollTop = Math.max(0, thinkingNode.offsetTop - 12);
+          updateChatLatestButton();
+        });
+      }
+    } else {
+      followChatToLatest();
+      updateChatLatestButton();
+    }
   }
 }
 
@@ -6916,6 +7349,15 @@ function wireBillDraftInteractions() {
     const evidenceTrigger = event.target.closest("[data-open-tx-evidence]");
     if (evidenceTrigger) {
       openEvidence(evidenceTrigger.dataset.openTxEvidence, evidenceTrigger);
+      return;
+    }
+
+    const followupTrigger = event.target.closest("[data-card-followup]");
+    if (followupTrigger) {
+      const nextQuestion = followupTrigger.dataset.cardFollowup;
+      if (nextQuestion && !state.chatBusy) {
+        submitQuestion(nextQuestion, { scoped: true });
+      }
       return;
     }
 

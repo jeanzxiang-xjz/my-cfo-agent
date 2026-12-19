@@ -23,6 +23,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
 
 from generate_snapshot import build_payload as build_snapshot_payload, correction_fields
+from chat_cards import synthesize_chat_cards
 
 
 WEB_DIR = Path(__file__).resolve().parent
@@ -1629,9 +1630,10 @@ def _tool_search_transactions(args: dict) -> dict:
             pattern = f"%{keyword}%"
             params.extend([pattern, pattern, pattern])
         where_clause = " AND ".join(conditions)
+        order_clause = "amount DESC, paid_at DESC" if args.get("sort_by") == "amount_desc" else "paid_at DESC"
         rows = conn.execute(
-            f"SELECT paid_at, merchant, thing, category, amount, direction, status, platform, product "
-            f"FROM transactions WHERE {where_clause} ORDER BY paid_at DESC LIMIT ?",
+            f"SELECT transaction_uid, paid_at, merchant, thing, category, amount, direction, status, platform, product "
+            f"FROM transactions WHERE {where_clause} ORDER BY {order_clause} LIMIT ?",
             params + [limit],
         ).fetchall()
         conn.close()
@@ -1639,6 +1641,7 @@ def _tool_search_transactions(args: dict) -> dict:
             "transaction_count": len(rows),
             "transactions": [
                 {
+                    "transaction_uid": r["transaction_uid"],
                     "paid_at": r["paid_at"],
                     "merchant": r["merchant"],
                     "thing": r["thing"],
@@ -2004,25 +2007,25 @@ def _demo_lifestyle_tip(features: dict) -> str:
     return f"🌿 生活提醒：账单里有 {signal['count']} 笔{signal['label']}；下次点单时给清淡、少糖或少油的选项留一个位置。"
 
 
-def demo_answer(message: str, period: str, custom_range: dict | None = None) -> dict:
+def demo_answer(
+    message: str,
+    period: str,
+    custom_range: dict | None = None,
+    budgets: dict | None = None,
+) -> dict:
     """Demo 模式且未配置 LLM Key 时的兜底回答：直接查询演示账本并模板化输出。"""
-    period_range = compute_period_date_range(period, custom_range)
-    if period_range is None:
-        tomorrow = (ledger_now().replace(hour=0, minute=0, second=0, microsecond=0)
-                    + timedelta(days=1)).isoformat(timespec="seconds")
-        period_range = {"start": "1970-01-01T00:00:00", "end": tomorrow}
-    query_args = {"start_date": period_range["start"], "end_date": period_range["end"]}
-    summary = _tool_query_spending_summary(query_args).get("summary", {})
-    grouped = _tool_query_spending_summary({**query_args, "group_by": "category"})
-    lifestyle_health = _tool_query_lifestyle_health_signals(query_args)
-    label = custom_period_label(custom_range) if period == "custom" else PERIOD_LABELS.get(period, "全部")
+    orientation = get_orientation_context(period, budgets, custom_range)
+    period_range = orientation.get("current_period_date_range") or {}
+    query_args = {"start_date": period_range.get("start", ""), "end_date": period_range.get("end", "")}
+    cur_summary = orientation.get("current_period_summary") or {}
+    label = orientation.get("current_period_label") or PERIOD_LABELS.get(period, "全部")
 
     lines = []
-    count = summary.get("outflow_transaction_count", 0)
-    total = summary.get("total_outflow_cny", 0)
+    count = cur_summary.get("outflow_transaction_count", 0)
+    total = cur_summary.get("total_outflow_cny", 0)
     lines.append(f"{label}共消费 {count} 笔，合计 ¥{total:.2f}。")
 
-    rows = grouped.get("rows", []) if "error" not in grouped else []
+    rows = cur_summary.get("top_categories") or []
     tops = [
         f"{row.get('group_name') or row['group'] or '未分类'} ¥{row['outflow_cny']:.2f}（{row['outflow_count']} 笔）"
         for row in rows[:3]
@@ -2031,7 +2034,7 @@ def demo_answer(message: str, period: str, custom_range: dict | None = None) -> 
     if tops:
         lines.append("支出最高的场景：" + "、".join(tops) + "。")
 
-    max_out = summary.get("max_single_outflow_cny", 0)
+    max_out = cur_summary.get("max_single_outflow_cny", 0)
     if max_out:
         hits = _tool_search_transactions({**query_args, "min_amount": max_out, "limit": 1}).get("transactions", [])
         if hits:
@@ -2040,17 +2043,32 @@ def demo_answer(message: str, period: str, custom_range: dict | None = None) -> 
             lines.append(f"最大单笔：¥{max_out:.2f}，{tx.get('merchant') or tx.get('thing') or '未知商户'}（{paid_day}）。")
 
     if any(keyword in message for keyword in ("分析", "消费情况", "消费习惯", "消费健康", "生活")):
-        lifestyle_tip = _demo_lifestyle_tip(lifestyle_health.get("features", {})) if "error" not in lifestyle_health else ""
+        lifestyle_tip = _demo_lifestyle_tip(cur_summary.get("lifestyle_health_features") or {})
         if lifestyle_tip:
             lines.append(lifestyle_tip)
 
     lines.append("——以上是 Demo 模式的内置分析（当前展示的均为虚构数据）。配置 DEEPSEEK_API_KEY 后，可用自然语言向真实 LLM 追问任何账本问题。")
-    return {
+    cards = synthesize_chat_cards(
+        message=message,
+        period=period,
+        orientation=orientation,
+        budgets=budgets,
+        tool_trace=[],
+        drafts=[],
+        now_dt=ledger_now(),
+        query_spending_summary=_tool_query_spending_summary,
+        search_transactions=_tool_search_transactions,
+        query_lifestyle_health_signals=_tool_query_lifestyle_health_signals,
+    )
+    payload: dict = {
         "ok": True,
         "model": "demo",
         "answer": "\n\n".join(lines),
         "generated_at": ledger_now_iso(),
     }
+    if cards:
+        payload["cards"] = cards
+    return payload
 
 
 def call_deepseek(
@@ -2075,7 +2093,7 @@ def call_deepseek(
                 "generated_at": ledger_now_iso(),
             }
         if DEMO_MODE:
-            return demo_answer(message, period, custom_range)
+            return demo_answer(message, period, custom_range, budgets)
         return {
             "ok": False,
             "code": "missing_api_key",
@@ -2103,6 +2121,7 @@ def call_deepseek(
     t_total_start = _time.monotonic()
     MAX_TOOL_ROUNDS = 5
     collected_drafts: list[dict] = []
+    tool_trace: list[dict] = []
     for round_idx in range(MAX_TOOL_ROUNDS):
         request_body: dict = {
             "model": DEEPSEEK_MODEL,
@@ -2164,6 +2183,18 @@ def call_deepseek(
             answer = (assistant_message.get("content") or "").strip()
             if DEBUG_TRACE:
                 print(f"[CFO] total={_time.monotonic()-t_total_start:.2f}s rounds={round_idx+1}", flush=True)
+            cards = synthesize_chat_cards(
+                message=message,
+                period=period,
+                orientation=orientation,
+                budgets=budgets,
+                tool_trace=tool_trace,
+                drafts=collected_drafts,
+                now_dt=ledger_now(),
+                query_spending_summary=_tool_query_spending_summary,
+                search_transactions=_tool_search_transactions,
+                query_lifestyle_health_signals=_tool_query_lifestyle_health_signals,
+            )
             result_payload: dict = {
                 "ok": True,
                 "model": data.get("model", DEEPSEEK_MODEL),
@@ -2172,6 +2203,8 @@ def call_deepseek(
             }
             if collected_drafts:
                 result_payload["drafts"] = collected_drafts
+            if cards:
+                result_payload["cards"] = cards
             return result_payload
 
         tool_calls = assistant_message.get("tool_calls", [])
@@ -2186,6 +2219,7 @@ def call_deepseek(
                 tool_args = {}
             t_tool_start = _time.monotonic()
             result = execute_tool(tool_name, tool_args, raw_text=message, source=draft_source)
+            tool_trace.append({"name": tool_name, "args": tool_args, "result": result})
             if tool_name == "propose_transaction_draft" and isinstance(result.get("draft"), dict):
                 collected_drafts.append(result["draft"])
             if DEBUG_TRACE:

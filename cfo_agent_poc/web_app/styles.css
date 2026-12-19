@@ -3873,6 +3873,1061 @@ body.chat-expanded-open {
   }
 }
 
+/* — 对话气泡内嵌：CFO 结构化金融信息卡片体系（上文解释 + 下卡呈现，统一融合在单气泡内） — */
+.message.agent.has-cfo-cards {
+  width: 100%;
+  max-width: 100%;
+}
+
+.message.agent.has-cfo-cards .message-bubble {
+  display: grid;
+  gap: 12px;
+  flex: 1 1 auto;
+  width: 100%;
+  max-width: min(100%, 540px);
+}
+
+.hero-chat.is-expanded .message.agent.has-cfo-cards .message-bubble {
+  max-width: min(100%, 620px);
+}
+
+.cfo-card-stack {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.cfo-card {
+  position: relative;
+  display: grid;
+  gap: 11px;
+  width: 100%;
+  min-width: 0;
+  padding: 13px 15px 12px;
+  border: 1px solid color-mix(in srgb, var(--chat-line) 72%, var(--jade-7) 18%);
+  border-radius: 13px;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--ink-1) 82%, var(--chat-surface)) 0%,
+    color-mix(in srgb, var(--ink-1) 96%, var(--ink-2)) 100%
+  );
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
+  color: var(--chat-text);
+  overflow: hidden;
+}
+
+.cfo-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.cfo-card-head h3 {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-strong);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1.3;
+}
+
+.cfo-card-pill {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--r-full);
+  background: color-mix(in srgb, var(--chat-surface) 90%, transparent);
+  color: var(--chat-muted);
+  font-size: 0.72rem;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.cfo-kpi-grid {
+  display: grid;
+  gap: 10px 14px;
+  align-items: end;
+}
+
+.cfo-kpi-grid[data-cols="1"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.cfo-kpi-grid[data-cols="2"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.cfo-kpi-grid[data-cols="3"] {
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 0.8fr) minmax(0, 1fr);
+}
+
+.cfo-kpi-item {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.cfo-kpi-label {
+  color: var(--chat-muted);
+  font-size: 0.74rem;
+  font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.cfo-kpi-value {
+  color: var(--text-strong);
+  font-family: var(--font-data);
+  font-size: clamp(1.18rem, 2vw, 1.48rem);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.015em;
+  line-height: 1.15;
+  white-space: nowrap;
+}
+
+.cfo-kpi-item.is-tone-accent .cfo-kpi-value {
+  color: var(--jade-8);
+}
+
+.cfo-kpi-item.is-tone-danger .cfo-kpi-value {
+  color: var(--rose-8);
+}
+
+.cfo-kpi-item.is-tone-muted .cfo-kpi-value {
+  color: var(--chat-text);
+  font-size: clamp(1rem, 1.7vw, 1.18rem);
+  font-weight: 600;
+}
+
+.cfo-kpi-unit {
+  margin-left: 3px;
+  color: var(--chat-muted);
+  font-family: var(--font-ui);
+  font-size: 0.78rem;
+  font-weight: 500;
+}
+
+/* 消费概况卡内嵌迷你预算进度条 */
+.cfo-mini-budget {
+  display: grid;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--ink-1) 66%, transparent);
+}
+
+.cfo-mini-budget-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--chat-muted);
+  font-size: 0.74rem;
+  line-height: 1.3;
+}
+
+.cfo-mini-budget.is-healthy strong {
+  color: var(--jade-8);
+}
+
+.cfo-mini-budget.is-warning strong {
+  color: var(--amber-8);
+}
+
+.cfo-mini-budget.is-over strong,
+.cfo-mini-budget.is-over .cfo-mini-budget-row > span:last-child {
+  color: var(--rose-8);
+}
+
+.cfo-mini-budget-track {
+  position: relative;
+  height: 4px;
+  border-radius: var(--r-full);
+  background: color-mix(in srgb, var(--ink-4) 90%, transparent);
+  overflow: hidden;
+}
+
+.cfo-mini-budget-fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: var(--r-full);
+  background: var(--jade-7);
+  transform: scaleX(var(--ratio, 0));
+  transform-origin: left center;
+}
+
+.cfo-mini-budget.is-warning .cfo-mini-budget-fill {
+  background: var(--amber-8);
+}
+
+.cfo-mini-budget.is-over .cfo-mini-budget-fill {
+  background: var(--rose-8);
+}
+
+/* 分类/商户彩条排行 */
+.cfo-bar-list {
+  display: grid;
+  gap: 4px;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--chat-line) 46%, transparent);
+}
+
+.cfo-bar-row {
+  display: grid;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 8px;
+  margin: 0 -8px;
+  width: calc(100% + 16px);
+  border: 0;
+  border-radius: var(--r-md);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--dur-2) var(--ease-out);
+}
+
+.cfo-bar-row:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--chat-surface) 74%, transparent);
+}
+
+.cfo-bar-row:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1.5px var(--jade-7);
+}
+
+.cfo-bar-row:disabled {
+  cursor: default;
+}
+
+.cfo-bar-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.cfo-bar-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.cfo-bar-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--bar-color, var(--jade-7)) 18%, var(--ink-1));
+  color: var(--bar-color, var(--jade-8));
+}
+
+.cfo-bar-icon svg {
+  width: 12px;
+  height: 12px;
+}
+
+.cfo-bar-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: var(--r-full);
+  background: var(--bar-color, var(--jade-7));
+}
+
+.cfo-bar-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-strong);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+}
+
+.cfo-bar-count {
+  flex: none;
+  color: var(--muted-dim);
+  font-size: 0.72rem;
+}
+
+.cfo-bar-right {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  flex: none;
+  font-family: var(--font-data);
+}
+
+.cfo-bar-right strong {
+  color: var(--text-strong);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+
+.cfo-bar-share {
+  min-width: 34px;
+  text-align: right;
+  color: var(--chat-muted);
+  font-size: 0.72rem;
+}
+
+.cfo-bar-track {
+  display: block;
+  height: 6px;
+  border-radius: var(--r-full);
+  background: color-mix(in srgb, var(--ink-4) 84%, transparent);
+  overflow: hidden;
+}
+
+.cfo-bar-fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: var(--r-full);
+  background: var(--bar-color, var(--jade-7));
+  transform: scaleX(var(--ratio, 0));
+  transform-origin: left center;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .cfo-bar-fill,
+  .cfo-mini-budget-fill,
+  .cfo-budget-fill,
+  .cfo-cmp-fill {
+    animation: cfoBarGrow 420ms var(--ease-out) both;
+  }
+
+  .cfo-slot-bar {
+    animation: cfoSlotGrow 420ms var(--ease-out) both;
+  }
+}
+
+@keyframes cfoBarGrow {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(var(--ratio, 1));
+  }
+}
+
+@keyframes cfoSlotGrow {
+  from {
+    transform: scaleY(0);
+  }
+  to {
+    transform: scaleY(var(--ratio, 1));
+  }
+}
+
+/* 模板 2：预算与节奏卡 */
+.cfo-status-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: var(--r-full);
+  font-size: 0.72rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.cfo-status-badge.is-healthy {
+  background: var(--jade-bg);
+  color: var(--jade-9);
+}
+
+.cfo-status-badge.is-warning {
+  background: var(--amber-bg);
+  color: var(--amber-8);
+}
+
+.cfo-status-badge.is-over {
+  background: var(--rose-bg);
+  color: var(--rose-8);
+}
+
+.cfo-budget-hero {
+  display: grid;
+  gap: 8px;
+}
+
+.cfo-budget-hero-nums {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.cfo-budget-pct {
+  font-family: var(--font-data);
+  font-size: clamp(1.5rem, 3.2vw, 1.85rem);
+  font-weight: 700;
+  line-height: 1.05;
+  color: var(--jade-8);
+}
+
+.cfo-card-budget.is-warning .cfo-budget-pct {
+  color: var(--amber-8);
+}
+
+.cfo-card-budget.is-over .cfo-budget-pct {
+  color: var(--rose-8);
+}
+
+.cfo-budget-cap {
+  color: var(--chat-muted);
+  font-family: var(--font-data);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+}
+
+.cfo-budget-track {
+  position: relative;
+  height: 8px;
+  border-radius: var(--r-full);
+  background: color-mix(in srgb, var(--ink-4) 90%, transparent);
+  overflow: hidden;
+}
+
+.cfo-budget-fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: var(--r-full);
+  background: var(--jade-7);
+  transform: scaleX(var(--ratio, 0));
+  transform-origin: left center;
+}
+
+.cfo-card-budget.is-warning .cfo-budget-fill {
+  background: var(--amber-8);
+}
+
+.cfo-card-budget.is-over .cfo-budget-fill {
+  background: var(--rose-8);
+}
+
+.cfo-budget-tick {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 80%;
+  width: 1.5px;
+  background: rgba(248, 252, 250, 0.32);
+}
+
+.cfo-budget-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.cfo-budget-empty-copy {
+  display: grid;
+  gap: 3px;
+}
+
+.cfo-card-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cfo-card-cta svg {
+  width: 14px;
+  height: 14px;
+}
+
+.cfo-driver-row {
+  display: grid;
+  gap: 7px;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--chat-line) 46%, transparent);
+}
+
+.cfo-driver-title {
+  color: var(--chat-muted);
+  font-size: 0.72rem;
+  font-weight: 500;
+}
+
+.cfo-driver-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cfo-driver-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid color-mix(in srgb, var(--chat-line) 68%, transparent);
+  border-radius: var(--r-full);
+  background: color-mix(in srgb, var(--chat-surface) 74%, transparent);
+  color: var(--chat-text);
+  font-size: 0.74rem;
+  cursor: pointer;
+  transition: border-color var(--dur-2), background var(--dur-2);
+}
+
+.cfo-driver-chip:hover:not(:disabled) {
+  border-color: var(--jade-7);
+  background: var(--jade-bg);
+}
+
+.cfo-driver-chip strong {
+  color: var(--text-strong);
+  font-family: var(--font-data);
+  font-weight: 600;
+}
+
+/* 模板 3：账单明细 / 最大支出聚焦卡 */
+.cfo-tx-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--ink-1) 66%, transparent);
+  color: var(--chat-muted);
+  font-size: 0.75rem;
+}
+
+.cfo-tx-summary strong {
+  color: var(--text-strong);
+  font-family: var(--font-data);
+  font-weight: 600;
+}
+
+.cfo-dot-sep {
+  opacity: 0.45;
+}
+
+.cfo-tx-list {
+  display: grid;
+  gap: 2px;
+}
+
+.cfo-tx-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  width: calc(100% + 14px);
+  margin: 0 -7px;
+  min-height: 44px;
+  padding: 7px 7px;
+  border: 0;
+  border-radius: var(--r-md);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--dur-2) var(--ease-out);
+}
+
+.cfo-tx-row:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--chat-surface) 76%, transparent);
+}
+
+.cfo-tx-row:disabled {
+  cursor: default;
+}
+
+.cfo-tx-row.is-top {
+  background: color-mix(in srgb, var(--jade-bg) 34%, transparent);
+}
+
+.cfo-tx-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  flex: none;
+  border: 1px solid color-mix(in srgb, var(--category-color, var(--jade-7)) 34%, transparent);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--category-color, var(--jade-7)) 16%, var(--ink-1));
+  color: var(--category-color, var(--jade-8));
+}
+
+.cfo-tx-icon svg {
+  width: 15px;
+  height: 15px;
+}
+
+.cfo-tx-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.cfo-tx-title-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cfo-tx-merchant {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-strong);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+
+.cfo-tx-top-tag {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: var(--r-full);
+  background: var(--jade-bg);
+  color: var(--jade-9);
+  font-size: 0.66rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.cfo-tx-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted-dim);
+  font-size: 0.72rem;
+}
+
+.cfo-tx-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.cfo-tx-amount {
+  color: var(--text-strong);
+  font-family: var(--font-data);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.cfo-tx-caret {
+  display: inline-flex;
+  color: var(--muted-dim);
+  transition: transform var(--dur-2) var(--ease-out), color var(--dur-2);
+}
+
+.cfo-tx-caret svg {
+  width: 13px;
+  height: 13px;
+}
+
+.cfo-tx-row:hover:not(:disabled) .cfo-tx-caret {
+  transform: translateX(2px);
+  color: var(--jade-8);
+}
+
+/* 模板 4：跨周期对比卡 */
+.cfo-delta-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--r-full);
+  font-family: var(--font-data);
+  font-size: 0.73rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.cfo-delta-badge svg {
+  width: 12px;
+  height: 12px;
+}
+
+.cfo-delta-badge.is-up {
+  background: var(--rose-bg);
+  color: var(--rose-8);
+}
+
+.cfo-delta-badge.is-down {
+  background: var(--jade-bg);
+  color: var(--jade-9);
+}
+
+.cfo-delta-badge.is-flat {
+  background: var(--chat-surface);
+  color: var(--chat-muted);
+}
+
+.cfo-cmp-hero {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.cfo-cmp-col {
+  display: grid;
+  gap: 3px;
+  padding: 10px 11px;
+  border: 1px solid color-mix(in srgb, var(--chat-line) 56%, transparent);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--ink-1) 62%, transparent);
+}
+
+.cfo-cmp-col.is-current {
+  border-color: color-mix(in srgb, var(--jade-7) 40%, var(--chat-line));
+}
+
+.cfo-cmp-col.is-current .cfo-kpi-value {
+  color: var(--jade-8);
+}
+
+.cfo-cmp-col small {
+  color: var(--muted-dim);
+  font-size: 0.72rem;
+}
+
+.cfo-cmp-list {
+  display: grid;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--chat-line) 46%, transparent);
+}
+
+.cfo-cmp-legend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--chat-muted);
+  font-size: 0.72rem;
+}
+
+.cfo-cmp-legend-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.cfo-cmp-legend-keys i {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-style: normal;
+}
+
+.cfo-cmp-legend-keys b {
+  display: inline-block;
+  width: 8px;
+  height: 4px;
+  border-radius: var(--r-full);
+}
+
+.cfo-cmp-legend-keys b.is-cur {
+  background: var(--jade-7);
+}
+
+.cfo-cmp-legend-keys b.is-prev {
+  background: var(--ink-6);
+}
+
+.cfo-cmp-item {
+  display: grid;
+  gap: 5px;
+}
+
+.cfo-cmp-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cfo-cmp-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text-strong);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+}
+
+.cfo-cmp-name > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cfo-cmp-delta {
+  flex: none;
+  font-family: var(--font-data);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.cfo-cmp-delta.is-up {
+  color: var(--rose-8);
+}
+
+.cfo-cmp-delta.is-down {
+  color: var(--jade-8);
+}
+
+.cfo-cmp-delta.is-flat {
+  color: var(--chat-muted);
+}
+
+.cfo-cmp-bars {
+  display: grid;
+  gap: 4px;
+}
+
+.cfo-cmp-bar-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.cfo-cmp-track {
+  display: block;
+  height: 5px;
+  border-radius: var(--r-full);
+  background: color-mix(in srgb, var(--ink-4) 76%, transparent);
+  overflow: hidden;
+}
+
+.cfo-cmp-fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: var(--r-full);
+  transform: scaleX(var(--ratio, 0));
+  transform-origin: left center;
+}
+
+.cfo-cmp-fill.is-cur {
+  background: var(--bar-color, var(--jade-7));
+}
+
+.cfo-cmp-fill.is-prev {
+  background: var(--ink-6);
+}
+
+.cfo-cmp-val {
+  min-width: 58px;
+  text-align: right;
+  color: var(--chat-text);
+  font-family: var(--font-data);
+  font-size: 0.72rem;
+}
+
+.cfo-cmp-val.is-prev {
+  color: var(--muted-dim);
+}
+
+/* 模板 5：消费时段与生活节奏卡 */
+.cfo-slot-chart {
+  display: grid;
+  grid-template-columns: repeat(var(--slot-count, 4), minmax(0, 1fr));
+  gap: 8px;
+  padding: 10px 8px 8px;
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--ink-1) 66%, transparent);
+}
+
+.cfo-slot-col {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.cfo-slot-count {
+  color: var(--chat-text);
+  font-family: var(--font-data);
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+
+.cfo-slot-col.is-empty .cfo-slot-count {
+  color: var(--muted-dim);
+  font-weight: 400;
+}
+
+.cfo-slot-bar-wrap {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  width: 100%;
+  height: 58px;
+  padding: 0 6px;
+}
+
+.cfo-slot-bar {
+  display: block;
+  width: min(26px, 100%);
+  height: 100%;
+  border-radius: 6px 6px 3px 3px;
+  background: linear-gradient(180deg, var(--jade-7) 0%, color-mix(in srgb, var(--jade-6) 56%, var(--ink-3)) 100%);
+  transform: scaleY(var(--ratio, 0.1));
+  transform-origin: bottom center;
+}
+
+.cfo-slot-col.is-late .cfo-slot-bar {
+  background: linear-gradient(180deg, var(--amber-8) 0%, color-mix(in srgb, var(--amber-6) 58%, var(--ink-3)) 100%);
+}
+
+.cfo-slot-col.is-empty .cfo-slot-bar {
+  background: var(--ink-4);
+}
+
+.cfo-slot-label {
+  color: var(--chat-muted);
+  font-size: 0.72rem;
+  white-space: nowrap;
+}
+
+.cfo-slot-amt {
+  color: var(--muted-dim);
+  font-family: var(--font-data);
+  font-size: 0.68rem;
+  white-space: nowrap;
+}
+
+.cfo-rhythm-callout {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--amber-6) 44%, transparent);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--amber-bg) 56%, var(--ink-1));
+  color: var(--chat-text);
+  font-size: 0.75rem;
+  line-height: 1.4;
+}
+
+.cfo-rhythm-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: var(--r-full);
+  background: var(--amber-8);
+}
+
+.cfo-signal-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cfo-signal-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid color-mix(in srgb, var(--chat-line) 66%, transparent);
+  border-radius: var(--r-full);
+  background: color-mix(in srgb, var(--chat-surface) 74%, transparent);
+  color: var(--chat-muted);
+  font-size: 0.72rem;
+}
+
+.cfo-signal-tag strong {
+  color: var(--text-strong);
+  font-family: var(--font-data);
+  font-weight: 600;
+}
+
+.cfo-card-foot {
+  margin: 0;
+  color: var(--muted-dim);
+  font-size: 0.72rem;
+  line-height: 1.45;
+}
+
+@media (max-width: 640px) {
+  .message.agent.has-cfo-cards .message-bubble,
+  .hero-chat.is-expanded .message.agent.has-cfo-cards .message-bubble {
+    gap: 10px;
+    max-width: 100%;
+  }
+
+  .cfo-card {
+    gap: 10px;
+    padding: 11px 12px 10px;
+    border-radius: 11px;
+  }
+
+  .cfo-kpi-value {
+    font-size: clamp(1.08rem, 4.4vw, 1.32rem);
+  }
+
+  .cfo-kpi-item.is-tone-muted .cfo-kpi-value {
+    font-size: clamp(0.95rem, 3.8vw, 1.1rem);
+  }
+
+  .cfo-bar-track {
+    height: 5px;
+  }
+
+  .cfo-cmp-hero {
+    gap: 8px;
+  }
+
+  .cfo-cmp-col {
+    padding: 8px 9px;
+  }
+
+  .cfo-slot-chart {
+    gap: 4px;
+    padding: 8px 6px 7px;
+  }
+
+  .cfo-slot-bar-wrap {
+    height: 48px;
+  }
+}
+
+@media (max-width: 400px) {
+  .cfo-kpi-grid[data-cols="3"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .cfo-kpi-grid[data-cols="3"] > .cfo-kpi-item:first-child {
+    grid-column: 1 / -1;
+  }
+}
+
 @media (hover: none) and (pointer: coarse) {
   .bill-control-box input,
   .bill-control-box select {
