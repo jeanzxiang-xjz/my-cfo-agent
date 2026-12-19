@@ -3758,12 +3758,35 @@ function focusableIn(modal) {
   return Array.from(modal.querySelectorAll(FOCUSABLE)).filter((node) => node.offsetParent !== null || node === document.activeElement);
 }
 
-function openModal(id) {
+function setCaptureModalMode(mode = "full") {
+  const modal = $("captureModal");
+  if (!modal) return;
+  const quick = mode === "quick";
+  state.captureModalMode = quick ? "quick" : "full";
+  modal.classList.toggle("is-quick-upload", quick);
+  const title = $("captureTitle");
+  if (title) title.textContent = quick ? "上传账单截图" : "记一笔";
+  const subtitle = $("captureSubtitle");
+  if (subtitle) {
+    subtitle.textContent = quick
+      ? "选择支付账单截图，自动识别并入账。"
+      : "支付后在 iPhone 上点一下快捷指令，账单截图直接传进你的账本。";
+  }
+  const switchFull = $("captureSwitchFull");
+  if (switchFull) switchFull.hidden = !quick;
+  const body = modal.querySelector(".sync-body");
+  if (body) body.scrollTop = 0;
+}
+
+function openModal(id, options = {}) {
   const modal = $(id);
   if (!modal || modal.classList.contains("modal-visible")) return;
   const shell = modal.querySelector(".modal-shell");
   transitionWatchers.get(shell)?.();
   modalReturnFocus.set(id, document.activeElement);
+  if (id === "captureModal") {
+    setCaptureModalMode(options.captureMode === "quick" ? "quick" : "full");
+  }
   modal.hidden = false;
   fitOverlayViewport();
   syncModalPageLock();
@@ -4329,6 +4352,10 @@ function renderHeader() {
   $("headerSummary").textContent = latest
     ? `账本已同步 · ${state.transactions.length} 笔记录`
     : "账本还没有数据，点右上角「记一笔」上传第一张账单截图。";
+  const compactSummary = $("headerSummaryCompact");
+  if (compactSummary) {
+    compactSummary.textContent = latest ? `${state.transactions.length} 笔` : "待记账";
+  }
 
   const eyebrow = document.querySelector(".agent-eyebrow");
   if (state.demo && eyebrow && !eyebrow.querySelector(".demo-badge")) {
@@ -6063,6 +6090,7 @@ function setChatBusy(busy) {
   state.chatBusy = busy;
   const button = document.querySelector(".chat-send");
   const voiceButton = $("voiceRecordBtn");
+  const captureButton = $("chatCaptureBtn");
   const clearButton = $("clearChatButton");
   const input = $("chatInput");
   if (button) {
@@ -6071,11 +6099,25 @@ function setChatBusy(busy) {
     if (text) text.textContent = busy ? button.dataset.labelBusy : button.dataset.labelIdle;
   }
   if (voiceButton) voiceButton.disabled = busy;
+  if (captureButton) captureButton.disabled = busy;
   if (input) input.setAttribute("aria-busy", busy ? "true" : "false");
   if (clearButton) clearButton.disabled = busy;
   document.querySelectorAll(".quick-prompts button").forEach((node) => {
     node.disabled = busy;
   });
+}
+
+function syncChatInputHeight(input = $("chatInput")) {
+  if (!input) return;
+  const row = $("chatInputRow");
+  if (row) row.classList.toggle("has-text", Boolean(input.value.trim()));
+  input.style.height = "";
+  if (!input.value) return;
+  const computed = window.getComputedStyle(input);
+  const maxHeight = Number.parseFloat(computed.maxHeight) || 112;
+  const minHeight = Number.parseFloat(computed.minHeight) || 0;
+  const nextHeight = Math.min(maxHeight, Math.max(minHeight, input.scrollHeight));
+  input.style.height = `${nextHeight}px`;
 }
 
 function clearChatSession() {
@@ -6085,15 +6127,19 @@ function clearChatSession() {
   state.billDrafts.clear();
   $("chatMessages").innerHTML = "";
   $("headerSummary").textContent = "会话已清空 · 等待你的下一次提问";
+  const compactSummary = $("headerSummaryCompact");
+  if (compactSummary) compactSummary.textContent = "已清空";
   const resetMessage = addMessage(
     "agent",
     "会话面板已清空，我们再来聊点什么呢。",
     { save: false, reset: true },
   );
   resetMessage.setAttribute("aria-label", "CFO Agent 会话状态提示");
-  $("chatInput").value = "";
+  const chatInput = $("chatInput");
+  chatInput.value = "";
+  syncChatInputHeight(chatInput);
   updateChatLatestButton();
-  $("chatInput").focus();
+  chatInput.focus();
   showToast("会话已清空，随时可以继续提问");
 }
 
@@ -7526,10 +7572,17 @@ function captureItemHtml(capture) {
 }
 
 function renderCaptureItems(captures) {
+  const quick = state.captureModalMode === "quick";
   $("captureListMeta").textContent = captures.length ? `最近 ${captures.length} 张` : "还没有";
   $("captureItemList").innerHTML = captures.length
     ? captures.map(captureItemHtml).join("")
-    : emptyState({ icon: "empty", title: "还没有上传过截图", hint: "连接 iPhone 后，支付完点一下「记一笔」，结果会出现在这里。" });
+    : emptyState({
+        icon: "empty",
+        title: "还没有上传过截图",
+        hint: quick
+          ? "点下方「上传截图」选择支付账单图片，识别后自动入账。"
+          : "连接 iPhone 后，支付完点一下「记一笔」，结果会出现在这里。",
+      });
 }
 
 function setCaptureControlsDisabled(disabled) {
@@ -7540,22 +7593,26 @@ function setCaptureControlsDisabled(disabled) {
 
 async function loadCaptureModal() {
   window.clearTimeout(state.capturePollTimer);
+  const quick = state.captureModalMode === "quick";
   $("captureDemoNotice").hidden = !state.demo;
   if (state.demo) {
     setCaptureControlsDisabled(true);
-    renderPhoneLink(null);
-    $("phoneLinkTitle").textContent = "演示模式";
+    if (!quick) {
+      renderPhoneLink(null);
+      $("phoneLinkTitle").textContent = "演示模式";
+    }
     renderCaptureItems([]);
     return;
   }
   setCaptureControlsDisabled(state.captureBusy);
   try {
-    const [settings, recent] = await Promise.all([
-      categoryRequest("./api/v1/upload-token", { cache: "no-store" }),
-      categoryRequest("./api/v1/captures", { cache: "no-store" }),
-    ]);
+    const requests = [categoryRequest("./api/v1/captures", { cache: "no-store" })];
+    if (!quick) requests.push(categoryRequest("./api/v1/upload-token", { cache: "no-store" }));
+    const [recent, settings] = await Promise.all(requests);
     // 刚生成的密钥只在生成那次的响应里，重新拉状态时别把它冲掉
-    renderPhoneLink({ ...settings, token: state.freshUploadToken || null });
+    if (!quick && settings) {
+      renderPhoneLink({ ...settings, token: state.freshUploadToken || null });
+    }
     renderCaptureItems(recent.captures || []);
     const pending = (recent.captures || []).some((item) => item.status === "queued" || item.status === "processing");
     if (pending && !$("captureModal").hidden) {
@@ -7565,8 +7622,12 @@ async function loadCaptureModal() {
       }, 3000);
     }
   } catch (error) {
-    $("phoneLinkTitle").textContent = "连接状态读取失败";
-    $("phoneLinkMeta").textContent = error.message;
+    if (!quick) {
+      $("phoneLinkTitle").textContent = "连接状态读取失败";
+      $("phoneLinkMeta").textContent = error.message;
+    } else {
+      showToast(`最近上传读取失败：${error.message}`, "error");
+    }
   }
 }
 
@@ -7643,7 +7704,11 @@ async function uploadCaptureFiles(files) {
 }
 
 function wireCapture() {
-  $("openCaptureModal").addEventListener("click", () => openModal("captureModal"));
+  $("openCaptureModal").addEventListener("click", () => openModal("captureModal", { captureMode: "full" }));
+  $("captureSwitchFull")?.addEventListener("click", () => {
+    setCaptureModalMode("full");
+    loadCaptureModal();
+  });
   $("rotateUploadToken").addEventListener("click", rotateUploadToken);
   $("revokeUploadToken").addEventListener("click", revokeUploadToken);
   $("copyUploadToken").addEventListener("click", async () => {
@@ -8557,7 +8622,7 @@ function wireInteractions() {
     const target = trigger.dataset.openModal;
     const current = trigger.closest(".modal-backdrop");
     if (current && current.id !== target) closeModal(current.id);
-    openModal(target);
+    openModal(target, { captureMode: trigger.dataset.captureMode });
   });
 
   $("trendModeControl").addEventListener("click", (event) => {
@@ -8765,12 +8830,15 @@ function wireInteractions() {
         cancelVoiceRecording();
         return;
       }
+      const modal = topmostOpenModal();
+      if (modal) {
+        closeModal(modal.id);
+        return;
+      }
       if (state.chatExpanded) {
         closeChatExpanded();
         return;
       }
-      const modal = topmostOpenModal();
-      if (modal) closeModal(modal.id);
       return;
     }
 
@@ -9220,6 +9288,17 @@ function wireInteractions() {
     submitPromptForm(form);
   });
 
+  const chatInput = $("chatInput");
+  if (chatInput) {
+    chatInput.addEventListener("input", () => syncChatInputHeight(chatInput));
+    chatInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+        event.preventDefault();
+        $("chatForm")?.requestSubmit();
+      }
+    });
+  }
+
   $("chatForm").addEventListener("submit", (event) => {
     event.preventDefault();
     if (state.voiceActive) return;
@@ -9230,6 +9309,7 @@ function wireInteractions() {
       return;
     }
     input.value = "";
+    syncChatInputHeight(input);
     submitQuestion(question);
   });
 

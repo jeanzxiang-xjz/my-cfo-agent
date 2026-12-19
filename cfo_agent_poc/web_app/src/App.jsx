@@ -326,7 +326,14 @@ function OverviewHero() {
           <div className="chat-head-row">
             <div className="chat-head-title">
               <span className="pulse-dot" aria-hidden="true" />
-              <h2>与 CFO Agent 对话</h2>
+              <h2>
+                <span className="chat-title-prefix">与 </span>
+                CFO Agent
+                <span className="chat-title-suffix"> 对话</span>
+              </h2>
+              <span id="headerSummaryCompact" className="chat-head-badge" aria-hidden="true">
+                同步中
+              </span>
             </div>
             <div className="chat-head-actions">
               <button id="copyLastAnswerButton" className="chat-icon-action" type="button" aria-label="复制最近一条 CFO 回答" title="复制最近回答" hidden>
@@ -485,10 +492,22 @@ function OverviewHero() {
                 title="点击开始语音记账"
               >
                 <Ph name="microphone" />
+                <span className="chat-voice-label">语音记账</span>
               </button>
-              <input
+              <button
+                id="chatCaptureBtn"
+                className="chat-tool-btn"
+                type="button"
+                data-open-modal="captureModal"
+                data-capture-mode="quick"
+                aria-label="上传账单截图记账"
+                title="上传账单截图"
+              >
+                <Ph name="camera" />
+              </button>
+              <textarea
                 id="chatInput"
-                type="text"
+                rows={1}
                 autoComplete="off"
                 enterKeyHint="send"
                 maxLength={600}
@@ -785,7 +804,7 @@ function CaptureModal() {
         <div className="modal-header">
           <div>
             <h2 id="captureTitle">记一笔</h2>
-            <p>支付后在 iPhone 上点一下快捷指令，账单截图直接传进你的账本。</p>
+            <p id="captureSubtitle">支付后在 iPhone 上点一下快捷指令，账单截图直接传进你的账本。</p>
           </div>
           <button className="modal-close" type="button" data-modal-close="captureModal" aria-label="关闭记一笔">
             <Ph name="x" />
@@ -975,6 +994,9 @@ function CaptureModal() {
           </div>
 
           <div className="sync-actions">
+            <button id="captureSwitchFull" className="link-button capture-full-link" type="button" hidden>
+              配置 iPhone 快捷指令
+            </button>
             <input id="captureFileInput" type="file" accept="image/png,image/jpeg" multiple hidden />
             <button id="pickCaptureFiles" className="btn btn-primary" type="button">
               <Ph name="upload-simple" />
