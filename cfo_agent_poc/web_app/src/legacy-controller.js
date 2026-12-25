@@ -4348,13 +4348,20 @@ function shakeElement(element) {
 
 function renderHeader() {
   const latest = state.transactions[0];
-
-  $("headerSummary").textContent = latest
-    ? `账本已同步 · ${state.transactions.length} 笔记录`
-    : "账本还没有数据，点右上角「记一笔」上传第一张账单截图。";
-  const compactSummary = $("headerSummaryCompact");
-  if (compactSummary) {
-    compactSummary.textContent = latest ? `${state.transactions.length} 笔` : "待记账";
+  const summaryEl = $("headerSummary");
+  const summaryValue = $("headerSummaryValue");
+  if (summaryEl && summaryValue) {
+    summaryEl.classList.remove("is-loading");
+    if (latest) {
+      const count = state.transactions.length;
+      summaryValue.textContent = String(count);
+      summaryEl.title = `大脑已录入 · ${count} 笔记录`;
+      summaryEl.classList.remove("is-empty");
+    } else {
+      summaryValue.textContent = "待录入";
+      summaryEl.title = "大脑还没有消费记录，点右上角「记一笔」或语音记下第一笔。";
+      summaryEl.classList.add("is-empty");
+    }
   }
 
   const eyebrow = document.querySelector(".agent-eyebrow");
@@ -6129,9 +6136,6 @@ function clearChatSession() {
   state.chatHistory = [];
   state.billDrafts.clear();
   $("chatMessages").innerHTML = "";
-  $("headerSummary").textContent = "会话已清空 · 等待你的下一次提问";
-  const compactSummary = $("headerSummaryCompact");
-  if (compactSummary) compactSummary.textContent = "已清空";
   const resetMessage = addMessage(
     "agent",
     "会话面板已清空，我们再来聊点什么呢。",

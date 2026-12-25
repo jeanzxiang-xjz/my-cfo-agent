@@ -331,8 +331,23 @@ function OverviewHero() {
                 CFO Agent
                 <span className="chat-title-suffix"> 对话</span>
               </h2>
-              <span id="headerSummaryCompact" className="chat-head-badge" aria-hidden="true">
-                同步中
+              <span className="chat-head-divider" aria-hidden="true" />
+              <span id="headerSummary" className="chat-sync-status is-loading" aria-live="polite" title="正在读取大脑账本快照">
+                <span className="chat-sync-badge" aria-hidden="true">
+                  <Ph name="check" className="chat-sync-icon" />
+                </span>
+                <span className="chat-sync-prefix">
+                  <span className="chat-sync-prefix-full">大脑</span>已录入
+                </span>
+                <span className="chat-sync-sep" aria-hidden="true">
+                  ·
+                </span>
+                <span id="headerSummaryValue" className="chat-sync-value num">
+                  同步中
+                </span>
+                <span className="chat-sync-unit">
+                  笔<span className="chat-sync-unit-full">记录</span>
+                </span>
               </span>
             </div>
             <div className="chat-head-actions">
@@ -352,9 +367,6 @@ function OverviewHero() {
               </button>
             </div>
           </div>
-          <p id="headerSummary" className="chat-head-summary">
-            正在读取账本快照。
-          </p>
         </header>
 
         <div className="chat-message-stage">

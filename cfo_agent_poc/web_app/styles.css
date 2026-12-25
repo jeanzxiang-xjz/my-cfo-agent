@@ -1878,9 +1878,7 @@ body.chat-expanded-open {
 }
 
 .chat-head {
-  display: grid;
-  gap: 4px;
-  padding: var(--sp-4) var(--sp-5) var(--sp-3);
+  padding: 11px var(--sp-5);
   border-bottom: 1px solid var(--chat-line);
   background: color-mix(in srgb, var(--chat-bg) 86%, var(--jade-bg));
 }
@@ -1904,6 +1902,7 @@ body.chat-expanded-open {
   display: flex;
   align-items: center;
   gap: var(--sp-2);
+  min-width: 0;
 }
 
 .chat-head h2 {
@@ -1911,6 +1910,109 @@ body.chat-expanded-open {
   color: var(--text-strong);
   font-size: var(--fs-md);
   font-weight: 600;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+
+/* 标题与账本同步状态之间的细竖线：建立「对话入口 → 数据已就绪」的横向视觉递进 */
+.chat-head-divider {
+  flex: none;
+  width: 1px;
+  height: 14px;
+  margin: 0 4px;
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--chat-line) 76%, var(--jade-7) 18%);
+}
+
+/* 同行展示的账本同步状态胶囊：墨绿底色融合 + 玉绿校验标与等宽数字 */
+.chat-sync-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  height: 26px;
+  padding: 0 11px 0 6px;
+  border: 1px solid color-mix(in srgb, var(--jade-7) 26%, var(--chat-line));
+  border-radius: var(--r-full);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--chat-surface) 58%, var(--jade-bg) 22%) 0%,
+    color-mix(in srgb, var(--chat-input) 78%, var(--jade-bg) 14%) 100%
+  );
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045);
+  color: color-mix(in srgb, var(--chat-text) 80%, var(--chat-muted));
+  font-family: var(--font-ui);
+  font-size: 0.78rem;
+  font-weight: 400;
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chat-sync-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin-right: 1px;
+  border: 1px solid color-mix(in srgb, var(--jade-7) 52%, transparent);
+  border-radius: var(--r-full);
+  background: color-mix(in srgb, var(--jade-7) 20%, var(--jade-bg));
+  color: var(--jade-8);
+}
+
+.chat-sync-icon {
+  width: 9.5px;
+  height: 9.5px;
+  flex: none;
+}
+
+svg.ph.chat-sync-icon .s {
+  stroke-width: 26;
+}
+
+.chat-sync-sep {
+  margin: 0 -1px;
+  color: color-mix(in srgb, var(--chat-muted) 68%, transparent);
+  font-weight: 600;
+}
+
+.chat-sync-value {
+  color: var(--jade-8);
+  font-family: var(--font-data);
+  font-size: 0.84rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+.chat-sync-status.is-loading,
+.chat-sync-status.is-empty {
+  padding: 0 10px;
+  border-color: color-mix(in srgb, var(--chat-line) 74%, transparent);
+  background: color-mix(in srgb, var(--chat-input) 74%, transparent);
+}
+
+.chat-sync-status.is-loading .chat-sync-badge,
+.chat-sync-status.is-loading .chat-sync-prefix,
+.chat-sync-status.is-loading .chat-sync-sep,
+.chat-sync-status.is-loading .chat-sync-unit,
+.chat-sync-status.is-empty .chat-sync-badge,
+.chat-sync-status.is-empty .chat-sync-prefix,
+.chat-sync-status.is-empty .chat-sync-sep,
+.chat-sync-status.is-empty .chat-sync-unit {
+  display: none;
+}
+
+.chat-sync-status.is-loading .chat-sync-value,
+.chat-sync-status.is-empty .chat-sync-value {
+  color: var(--chat-muted);
+  font-family: var(--font-ui);
+  font-size: 0.75rem;
+  font-weight: 500;
   letter-spacing: 0;
 }
 
@@ -1999,14 +2101,6 @@ body.chat-expanded-open {
   .pulse-dot.is-acknowledging {
     animation: dotPulse 720ms var(--ease-out) 1;
   }
-}
-
-.chat-head-summary {
-  max-width: var(--measure-reading);
-  color: var(--chat-muted);
-  font-size: var(--fs-sm);
-  line-height: 1.55;
-  text-wrap: pretty;
 }
 
 .chat-message-stage {
@@ -2755,7 +2849,6 @@ body.chat-expanded-open {
   transform: none;
 }
 
-.chat-head-badge,
 .chat-tool-btn {
   display: none;
 }
@@ -13429,7 +13522,9 @@ body.chat-expanded-open .toast-region {
   }
 
   .chat-title-prefix,
-  .chat-title-suffix {
+  .chat-title-suffix,
+  .chat-sync-prefix-full,
+  .chat-sync-unit-full {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -13438,24 +13533,37 @@ body.chat-expanded-open .toast-region {
     white-space: nowrap;
   }
 
-  .chat-head-badge {
-    display: inline-flex;
-    align-items: center;
-    height: 20px;
-    padding: 0 7px;
-    border-radius: var(--r-full);
-    background: color-mix(in srgb, var(--chat-surface) 84%, transparent);
-    color: var(--chat-muted);
-    font-family: var(--font-data);
-    font-size: 0.72rem;
-    font-weight: 500;
-    font-variant-numeric: tabular-nums;
-    line-height: 1;
-    white-space: nowrap;
+  .chat-head-divider {
+    height: 12px;
+    margin: 0 1px;
   }
 
-  .chat-head-summary {
-    display: none;
+  .chat-sync-status {
+    gap: 4px;
+    height: 22px;
+    padding: 0 8px 0 4px;
+    border-color: color-mix(in srgb, var(--jade-7) 22%, var(--chat-line));
+    font-size: 0.72rem;
+  }
+
+  .chat-sync-status.is-loading,
+  .chat-sync-status.is-empty {
+    padding: 0 8px;
+  }
+
+  .chat-sync-badge {
+    width: 13px;
+    height: 13px;
+    margin-right: 0;
+  }
+
+  .chat-sync-icon {
+    width: 8.5px;
+    height: 8.5px;
+  }
+
+  .chat-sync-value {
+    font-size: 0.76rem;
   }
 
   .chat-head-actions {
