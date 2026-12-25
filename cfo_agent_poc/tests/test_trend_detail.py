@@ -69,6 +69,14 @@ class TrendDetailContractTests(unittest.TestCase):
         self.assertIn('id="trendDetail"', self.app)
         self.assertIn('id="trendSidePanel"', self.app)
 
+    def test_monthly_trend_uses_rolling_twelve_months_and_supports_year_mode(self) -> None:
+        series = function_body(self.source, "trendSeries", 3200)
+        self.assertIn("addMonths(endMonth, -11)", series)
+        self.assertIn('if (mode === "year")', series)
+        self.assertIn('data-trend-mode="year"', self.app)
+        self.assertIn("function trendYearMonthsHtml(", self.source)
+        self.assertIn("function selectTrendMonth(", self.source)
+
 
 if __name__ == "__main__":
     unittest.main()

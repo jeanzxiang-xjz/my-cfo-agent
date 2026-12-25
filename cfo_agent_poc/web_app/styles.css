@@ -1012,35 +1012,61 @@ body.is-scrolled .rail {
   min-width: 0;
 }
 
-/* — 周期分段控件：滑块跟随，而不是四个独立高亮 — */
+/* — 静框动核时间舱：左右两舱全部定宽锁死，切换周/月/年/全/历史/自定义全程 0px 伸缩 — */
 .period-control {
   position: relative;
-  display: flex;
+  display: inline-flex;
+  align-items: center;
   padding: 3px;
   border: 1px solid var(--line);
   border-radius: var(--r-md);
   background: var(--ink-2);
   box-shadow: var(--edge);
+  transition: border-color var(--dur-2) var(--ease-out);
+}
+
+.period-control.is-inspecting {
+  border-color: color-mix(in srgb, var(--jade-line) 78%, var(--line));
+}
+
+.period-units {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: 34px 34px 34px 48px;
+  align-items: center;
+  flex: none;
 }
 
 .period-thumb {
   position: absolute;
-  top: 3px;
-  bottom: 3px;
-  left: 3px;
-  width: 0;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 34px;
   border-radius: var(--r-sm);
   background: var(--ink-5);
   box-shadow: var(--shadow-1), var(--edge);
-  transition: transform var(--motion-data) var(--ease-out);
+  transition:
+    transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    width 160ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    opacity 140ms var(--ease-out);
   pointer-events: none;
+}
+
+.period-control.is-custom-active .period-thumb {
+  opacity: 0;
 }
 
 .period-btn {
   position: relative;
   z-index: 1;
-  min-height: 28px;
-  padding: 0 var(--sp-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 28px;
+  padding: 0;
   border-radius: var(--r-sm);
   color: var(--muted);
   font-size: var(--fs-sm);
@@ -1058,17 +1084,92 @@ body.is-scrolled .rail {
   font-weight: 500;
 }
 
-/* — 第五段：自定义区间。未选中时是一个入口，选中后就是区间本身 — */
-.period-btn.is-custom {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
+.period-divider {
+  position: relative;
+  z-index: 1;
+  width: 1px;
+  height: 15px;
+  margin: 0 4px;
+  flex: none;
+  background: var(--line);
 }
 
-.period-btn-icon {
+.period-stepper {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  width: 168px;
+  height: 28px;
+  flex: none;
+  border-radius: var(--r-sm);
+  transition:
+    background 160ms var(--ease-out),
+    box-shadow 160ms var(--ease-out);
+}
+
+.period-control.is-custom-active .period-stepper {
+  background: var(--ink-5);
+  box-shadow: var(--shadow-1), var(--edge);
+}
+
+.period-slot-edge {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 28px;
+  flex: none;
+}
+
+.period-step-btn {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 28px;
+  border-radius: var(--r-sm);
+  color: var(--muted);
+  transition:
+    color var(--dur-2) var(--ease-out),
+    background var(--dur-2) var(--ease-out),
+    opacity var(--dur-2) var(--ease-out);
+}
+
+.period-step-btn svg {
+  width: 12.5px;
+  height: 12.5px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.65;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.period-step-btn:hover:not(:disabled) {
+  background: var(--ink-3);
+  color: var(--text-strong);
+}
+
+.period-step-btn:disabled {
+  opacity: 0.28;
+  cursor: not-allowed;
+}
+
+.period-step-btn[hidden] {
+  display: none;
+}
+
+.period-custom-mark {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 28px;
+  color: var(--jade-8);
+}
+
+.period-custom-mark svg {
   width: 13px;
   height: 13px;
-  flex: none;
   fill: none;
   stroke: currentColor;
   stroke-width: 1.5;
@@ -1076,9 +1177,77 @@ body.is-scrolled .rail {
   stroke-linejoin: round;
 }
 
-/* 日期在这里会随选择变长变短，等宽数字才不会让整条控件抖 */
-.period-btn.is-custom.has-range .period-btn-label {
+.period-custom-mark[hidden] {
+  display: none;
+}
+
+/* — 右舱中间定宽视窗：所有日期切换都在此固定区域内做平滑遮罩过渡 — */
+.period-trigger {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 4px;
+  border-radius: var(--r-sm);
+  color: var(--text);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  transition:
+    color var(--dur-2) var(--ease-out),
+    background var(--dur-2) var(--ease-out);
+}
+
+.period-trigger:hover {
+  background: color-mix(in srgb, var(--ink-4) 48%, transparent);
+  color: var(--text-strong);
+}
+
+.period-control.is-custom-active .period-trigger:hover {
+  background: transparent;
+}
+
+.period-control.is-custom-active .period-trigger {
+  color: var(--text-strong);
+}
+
+.period-control.is-all .period-trigger {
+  color: var(--muted);
+}
+
+.period-control.is-inspecting .period-trigger {
+  color: var(--jade-9);
+}
+
+.period-slot-stage {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 22px;
+  overflow: hidden;
+}
+
+.period-btn-label {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: center;
   font-variant-numeric: tabular-nums;
+}
+
+.period-btn-label.is-ghost {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
 }
 
 .period-clear {
@@ -6733,15 +6902,26 @@ body.modal-open {
  */
 @media (max-width: 720px) {
   #rangeModal.modal-backdrop {
-    place-items: end stretch;
+    display: block;
+    padding: 0;
+    background: rgba(5, 10, 8, 0.42);
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
   }
 
   #rangeModal .modal-shell {
+    position: fixed;
+    top: var(--range-anchor-top, calc(var(--rail-h) + var(--sp-2)));
+    left: var(--gutter);
+    right: var(--gutter);
+    width: auto;
     height: auto;
-    max-height: 92dvh;
-    border-top: 1px solid var(--line-strong);
-    border-radius: var(--r-xl) var(--r-xl) 0 0;
-    transform: translateY(28px);
+    max-height: calc(100dvh - var(--range-anchor-top, 108px) - var(--sp-4));
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-xl);
+    box-shadow: var(--shadow-4), var(--edge);
+    transform: translateY(-8px) scale(0.985);
+    transform-origin: top center;
   }
 
   #rangeModal.modal-visible .modal-shell {
@@ -6760,10 +6940,11 @@ body.modal-open {
   #rangeModal .modal-shell {
     position: fixed;
     top: var(--range-anchor-top, calc(var(--rail-h) + var(--sp-2)));
-    right: var(--gutter);
-    width: min(620px, calc(100vw - var(--gutter) * 2));
-    max-height: min(78dvh, 660px);
-    transform-origin: top right;
+    left: var(--range-anchor-left, auto);
+    right: var(--range-anchor-right, var(--gutter));
+    width: min(336px, calc(100vw - var(--gutter) * 2));
+    max-height: min(86dvh, 560px);
+    transform-origin: top center;
   }
 }
 
@@ -6772,31 +6953,290 @@ body.modal-open {
   flex-direction: column;
 }
 
+.range-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-4);
+  border-bottom: 1px solid var(--line);
+}
+
+.range-tabs {
+  position: relative;
+  display: inline-grid;
+  grid-template-columns: repeat(2, 72px);
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--ink-1);
+}
+
+.range-tabs-thumb {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 2px;
+  width: 72px;
+  border-radius: var(--r-xs);
+  background: var(--ink-5);
+  box-shadow: var(--shadow-1);
+  transition: transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  pointer-events: none;
+}
+
+.range-tabs[data-active-tab="custom"] .range-tabs-thumb {
+  transform: translateX(72px);
+}
+
+.range-tab {
+  position: relative;
+  z-index: 1;
+  min-height: 26px;
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-xs);
+  color: var(--muted);
+  font-size: var(--type-label);
+  font-weight: 500;
+  transition: color 150ms var(--ease-out);
+}
+
+.range-tab:hover {
+  color: var(--text);
+}
+
+.range-tab.is-active {
+  color: var(--text-strong);
+}
+
+.range-close {
+  width: 28px;
+  height: 28px;
+}
+
 .range-body {
   flex: 1;
   min-height: 0;
-  padding: var(--sp-5) var(--sp-6);
+  padding: var(--sp-4);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
 
-/* — 预设：多数人点一下就走，不必碰日历 — */
-.range-presets {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--sp-2);
-  padding-bottom: var(--sp-5);
-  border-bottom: 1px solid var(--line);
+.range-pane {
+  display: grid;
+  gap: var(--sp-3);
 }
 
-.range-preset {
-  min-height: 30px;
+.range-pane[hidden] {
+  display: none;
+}
+
+/* — 视图一：极简扁平按年月直达 — */
+.range-year-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.range-year-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+.range-year-title {
+  min-width: 4.5em;
+  color: var(--text-strong);
+  font-size: var(--type-compact);
+  font-weight: 600;
+  text-align: center;
+}
+
+.range-year-pick {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
   padding: 0 var(--sp-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--ink-3);
+  color: var(--ink-10);
+  font-size: var(--type-label);
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    border-color var(--dur-2) var(--ease-out),
+    background var(--dur-2) var(--ease-out),
+    color var(--dur-2) var(--ease-out);
+}
+
+.range-year-pick:hover {
+  border-color: var(--line-strong);
+  background: var(--ink-4);
+  color: var(--text-strong);
+}
+
+.range-year-pick.is-active {
+  border-color: var(--jade-line);
+  background: var(--jade-bg);
+  color: var(--jade-9);
+}
+
+.range-month-matrix {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.range-month-cell {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: 40px;
+  padding-bottom: 4px;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: var(--ink-3);
+  color: var(--text);
+  font-size: var(--type-compact);
+  font-weight: 500;
+  transition:
+    border-color var(--dur-1) var(--ease-out),
+    background var(--dur-1) var(--ease-out),
+    color var(--dur-1) var(--ease-out);
+}
+
+.range-month-cell:hover:not(:disabled) {
+  background: var(--ink-4);
+  color: var(--text-strong);
+}
+
+.range-month-cell.has-data::after {
+  content: "";
+  position: absolute;
+  bottom: 6px;
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: var(--jade-6);
+}
+
+.range-month-cell.is-current:not(.is-active) {
+  color: var(--jade-8);
+  font-weight: 600;
+}
+
+.range-month-cell.is-active {
+  border-color: var(--jade-line);
+  background: var(--jade-bg);
+  color: var(--jade-9);
+  font-weight: 600;
+}
+
+.range-month-cell.is-active.has-data::after {
+  background: var(--jade-9);
+}
+
+.range-month-cell:disabled {
+  color: var(--muted-dim);
+  opacity: 0.36;
+  cursor: not-allowed;
+}
+
+.range-ym-foot {
+  display: flex;
+  justify-content: center;
+  padding-top: 2px;
+}
+
+.range-reset-btn {
+  min-height: 30px;
+  padding: 0 var(--sp-4);
   border: 1px solid var(--line);
   border-radius: var(--r-full);
   background: var(--ink-3);
   color: var(--muted);
   font-size: var(--type-label);
+  font-weight: 500;
+  transition:
+    border-color var(--dur-2) var(--ease-out),
+    background var(--dur-2) var(--ease-out),
+    color var(--dur-2) var(--ease-out);
+}
+
+.range-reset-btn:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: var(--ink-4);
+  color: var(--text-strong);
+}
+
+.range-reset-btn.is-needed {
+  border-color: var(--jade-line);
+  background: color-mix(in srgb, var(--jade-bg) 72%, transparent);
+  color: var(--jade-8);
+}
+
+.range-reset-btn.is-needed:hover {
+  background: var(--jade-bg);
+  color: var(--jade-9);
+}
+
+.range-reset-btn:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+/* — 视图二：扁平自定义日期范围（单月紧凑视图） — */
+.range-span-readout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 8px var(--sp-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--ink-1);
+}
+
+.range-span-point {
+  display: grid;
+  gap: 1px;
+  text-align: center;
+}
+
+.range-span-point small {
+  color: var(--muted-dim);
+  font-family: var(--font-ui);
+  font-size: 11px;
+}
+
+.range-span-point strong {
+  color: var(--text-strong);
+  font-size: var(--type-compact);
+  font-weight: 600;
+}
+
+.range-span-sep {
+  color: var(--muted-dim);
+  font-size: var(--type-label);
+}
+
+.range-presets {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.range-preset {
+  min-height: 28px;
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--ink-3);
+  color: var(--muted);
+  font-size: var(--type-label);
+  text-align: center;
   white-space: nowrap;
   transition:
     color var(--dur-2) var(--ease-out),
@@ -6818,7 +7258,7 @@ body.modal-open {
 }
 
 .range-calendar {
-  padding-top: var(--sp-5);
+  padding-top: 2px;
 }
 
 .range-calendar-head {
@@ -6999,10 +7439,20 @@ body.modal-open {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--sp-4);
+  gap: var(--sp-3);
   flex: none;
-  padding: var(--sp-4) var(--sp-6);
+  padding: var(--sp-3) var(--sp-4);
   border-top: 1px solid var(--line);
+}
+
+.range-footer[hidden] {
+  display: none;
+}
+
+.range-footer .btn {
+  min-height: 32px;
+  padding: 0 var(--sp-3);
+  font-size: var(--type-label);
 }
 
 /* 点「应用」之前就说清会得到什么，省得选完发现是一张空表 */
@@ -10882,6 +11332,99 @@ svg.category-symbol {
   color: var(--muted-dim);
 }
 
+/* — 年度月历：12 张月度热力卡，按月预算标色，点选某月右栏展示当月分类去向 — */
+.trend-year {
+  display: grid;
+  gap: 8px;
+}
+
+.trend-year-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 560px) {
+  .trend-year-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.trend-year-month {
+  position: relative;
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--level-line, var(--line));
+  border-radius: var(--r-md);
+  background: var(--level-bg, var(--ink-2));
+  font: inherit;
+  text-align: left;
+  transition:
+    border-color var(--dur-2) var(--ease-out),
+    box-shadow var(--dur-2) var(--ease-out);
+}
+
+.trend-year-month:not(:disabled):hover {
+  box-shadow: inset 0 0 0 1px var(--ink-7);
+}
+
+.trend-year-month.is-selected {
+  border-color: var(--jade-8);
+  box-shadow: 0 0 0 1px var(--jade-8);
+}
+
+.trend-year-month:focus-visible {
+  outline: 2px solid var(--jade-8);
+  outline-offset: 2px;
+}
+
+.trend-year-month:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.trend-year-month-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.trend-year-month-name {
+  color: var(--text);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+
+.trend-year-month.is-current .trend-year-month-name {
+  color: var(--jade-8);
+}
+
+.trend-year-month-amount {
+  overflow: hidden;
+  color: var(--text-strong);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trend-year-month[data-level="over"] .trend-year-month-amount {
+  color: var(--rose-8);
+}
+
+.trend-year-month[data-level="none"] .trend-year-month-amount {
+  color: var(--muted-dim);
+  font-weight: 500;
+}
+
+.trend-year-month-count {
+  color: var(--muted);
+  font-size: var(--fs-micro);
+}
+
 /* — 一周消费：七张日卡，迷你柱按本周最高的那天归一 — */
 .trend-week {
   display: grid;
@@ -13048,34 +13591,51 @@ body.chat-expanded-open .toast-region {
     gap: var(--sp-2);
   }
 
-  /* 五段在手机上放不下就横向滚，选中的那段由 JS 滚进视野 */
+  /* 手机端左舱收成四格等宽「周/月/年/全」（总宽 207px），与右侧 4 枚功能图标（140px）同行 0px 伸缩 */
   .period-control {
-    flex: 1;
-    min-width: 0;
-    overflow-x: auto;
-    scrollbar-width: none;
+    flex: none;
+    max-width: 100%;
   }
 
-  .period-control::-webkit-scrollbar {
+  .period-units {
+    grid-template-columns: repeat(4, 25px);
+  }
+
+  .period-thumb {
+    width: 25px;
+  }
+
+  .period-btn-all-suffix {
     display: none;
   }
 
   .period-btn {
-    flex: 1 0 auto;
-    padding: 0 var(--sp-2);
+    font-size: var(--type-label);
   }
 
-  /* 没选区间时收成纯图标，四个预设档才留得住等宽 */
-  .period-btn.is-custom:not(.has-range) .period-btn-label {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
+  .period-divider {
+    margin: 0 2px;
   }
 
-  .period-btn.is-custom.has-range {
-    flex: 0 0 auto;
+  .period-stepper {
+    width: 94px;
+    gap: 0;
+  }
+
+  .period-slot-edge,
+  .period-step-btn,
+  .period-custom-mark {
+    width: 17px;
+  }
+
+  .period-clear {
+    width: 17px;
+    height: 17px;
+  }
+
+  .period-trigger {
+    padding: 0 2px;
+    font-size: var(--type-caption);
   }
 
   .range-day {

@@ -142,39 +142,60 @@ function TopRail() {
       </nav>
 
       <div className="rail-tail">
-        <div className="period-control" role="radiogroup" aria-label="统计周期">
-          <span className="period-thumb" aria-hidden="true" />
-          <button className="period-btn active" data-period="today" type="button" role="radio" aria-checked="true" tabIndex={0}>
-            今日
-          </button>
-          <button className="period-btn" data-period="week" type="button" role="radio" aria-checked="false" tabIndex={-1}>
-            本周
-          </button>
-          <button className="period-btn" data-period="month" type="button" role="radio" aria-checked="false" tabIndex={-1}>
-            本月
-          </button>
-          <button className="period-btn" data-period="all" type="button" role="radio" aria-checked="false" tabIndex={-1}>
-            全部
-          </button>
-          <button
-            id="customPeriodBtn"
-            className="period-btn is-custom"
-            data-period="custom"
-            type="button"
-            role="radio"
-            aria-checked="false"
-            aria-haspopup="dialog"
-            aria-expanded="false"
-            tabIndex={-1}
-          >
-            <Ph name="calendar-dots" className="period-btn-icon" />
-            <span className="period-btn-label" id="customPeriodLabel">
-              自定义
+        <div className="period-control" id="periodControl" role="group" aria-label="统计周期与时间导航">
+          <div className="period-units" role="radiogroup" aria-label="统计粒度">
+            <span className="period-thumb" aria-hidden="true" />
+            <button className="period-btn" data-period="week" type="button" role="radio" aria-checked="false" tabIndex={-1}>
+              周
+            </button>
+            <button className="period-btn active" data-period="month" type="button" role="radio" aria-checked="true" tabIndex={0}>
+              月
+            </button>
+            <button className="period-btn" data-period="year" type="button" role="radio" aria-checked="false" tabIndex={-1}>
+              年
+            </button>
+            <button className="period-btn" data-period="all" type="button" role="radio" aria-checked="false" tabIndex={-1} aria-label="全部记录" title="全部记录">
+              全<span className="period-btn-all-suffix">部</span>
+            </button>
+          </div>
+
+          <span className="period-divider" id="periodDivider" aria-hidden="true" />
+
+          <div className="period-stepper" id="periodStepper">
+            <span className="period-slot-edge">
+              <button id="periodStepPrev" className="period-step-btn" type="button" aria-label="上一周期" title="上一周期">
+                <Ph name="caret-left" />
+              </button>
+              <span className="period-custom-mark" id="periodCustomMark" aria-hidden="true" hidden>
+                <Ph name="calendar-dots" />
+              </span>
             </span>
-          </button>
-          <button id="periodClear" className="period-clear" type="button" aria-label="清除自定义区间，回到预设周期" hidden>
-            <Ph name="x-circle" />
-          </button>
+
+            <button
+              id="customPeriodBtn"
+              className="period-trigger is-custom"
+              data-period="custom"
+              type="button"
+              aria-haspopup="dialog"
+              aria-expanded="false"
+              title="切换年月或选择自定义日期区间"
+            >
+              <span className="period-slot-stage" id="periodSlot">
+                <span className="period-btn-label num" id="customPeriodLabel">
+                  本月
+                </span>
+              </span>
+            </button>
+
+            <span className="period-slot-edge">
+              <button id="periodStepNext" className="period-step-btn" type="button" aria-label="下一周期" title="下一周期" disabled>
+                <Ph name="caret-right" />
+              </button>
+              <button id="periodClear" className="period-clear" type="button" aria-label="清除自定义区间，回到预设周期" hidden>
+                <Ph name="x-circle" />
+              </button>
+            </span>
+          </div>
         </div>
 
         <div className="rail-actions">
@@ -206,7 +227,7 @@ function OverviewHero() {
         <div className="hero-figure-top">
           <p className="eyebrow agent-eyebrow">当前周期</p>
           <h1 className="hero-title" id="periodLabel">
-            今日净支出
+            本月累计支出
           </h1>
           <div className="figure-row">
             <p className="figure" id="coreAmount">
@@ -223,7 +244,7 @@ function OverviewHero() {
         <div className="hero-budget" id="heroBudget">
           <div className="hero-budget-head">
             <span className="micro-label" id="heroBudgetLabel">
-              日预算
+              月预算
             </span>
             <span className="hero-budget-value" id="heroBudgetValue">
               --
@@ -445,19 +466,19 @@ function OverviewHero() {
                 aria-labelledby="promptTabPreset"
                 hidden
               >
-                <button data-prompt-key="spend" data-question="我今天花了多少钱？" type="button">
-                  今日支出
+                <button data-prompt-key="spend" data-question="我本月花了多少钱？" type="button">
+                  本月支出
                 </button>
-                <button data-prompt-key="largest" data-question="今天最大的支出是什么？" type="button">
+                <button data-prompt-key="largest" data-question="本月最大的支出是什么？" type="button">
                   最大支出
                 </button>
-                <button data-prompt-key="analysis" data-question="分析下我今天的消费情况" type="button">
+                <button data-prompt-key="analysis" data-question="分析下我本月的消费情况" type="button">
                   消费分析
                 </button>
-                <button data-prompt-key="takeout" data-question="我今天外卖点得多吗？" type="button">
+                <button data-prompt-key="takeout" data-question="我本月外卖点得多吗？" type="button">
                   外卖频率
                 </button>
-                <button data-prompt-key="budget" data-question="今日预算使用率是多少？" type="button">
+                <button data-prompt-key="budget" data-question="本月预算使用率是多少？" type="button">
                   预算状态
                 </button>
               </div>
@@ -631,7 +652,7 @@ function IntelligencePanel() {
       <div className="analysis-grid">
         <article className="panel analysis-feed" aria-labelledby="analysisTitle">
           <div className="mini-heading analysis-heading">
-            <h3 id="analysisTitle">今日消费分析</h3>
+            <h3 id="analysisTitle">本月消费分析</h3>
             <span id="signalMeta">等待样本</span>
           </div>
           <p className="analysis-note">每条结论都能追到原始交易，或者直接交给 Agent 展开。</p>
@@ -731,14 +752,17 @@ function TrendModal() {
             <p id="trendSubtitle">正在读取现金流曲线。</p>
           </div>
           <div className="trend-control" id="trendModeControl" role="radiogroup" aria-label="趋势周期">
-            <button className="active" data-trend-mode="day" type="button" role="radio" aria-checked="true" tabIndex={0}>
+            <button data-trend-mode="day" type="button" role="radio" aria-checked="false" tabIndex={-1}>
               日
             </button>
             <button data-trend-mode="week" type="button" role="radio" aria-checked="false" tabIndex={-1}>
               周
             </button>
-            <button data-trend-mode="month" type="button" role="radio" aria-checked="false" tabIndex={-1}>
+            <button className="active" data-trend-mode="month" type="button" role="radio" aria-checked="true" tabIndex={0}>
               月
+            </button>
+            <button data-trend-mode="year" type="button" role="radio" aria-checked="false" tabIndex={-1}>
+              年
             </button>
           </div>
           <button className="modal-close" type="button" data-modal-close="trendModal" aria-label="关闭趋势弹窗">
@@ -1169,41 +1193,101 @@ function RangePickerModal() {
   return (
     <div id="rangeModal" className="modal-backdrop" hidden>
       <section className="modal-shell range-modal" role="dialog" aria-modal="true" aria-labelledby="rangeTitle">
-        <div className="modal-header">
-          <div>
-            <h2 id="rangeTitle">选择时间区间</h2>
-            <p>选定后，首屏数字、关键观察、支出去向、账本与提问都按这段时间重算。</p>
+        <div className="range-head">
+          <h2 id="rangeTitle" className="visually-hidden">选择时间</h2>
+          <div className="range-tabs" id="rangeTabs" role="tablist" aria-label="时间选择模式">
+            <span className="range-tabs-thumb" aria-hidden="true" />
+            <button
+              id="rangeTabBtnYm"
+              className="range-tab is-active"
+              type="button"
+              role="tab"
+              data-range-tab="ym"
+              aria-selected="true"
+              aria-controls="rangePaneYm"
+            >
+              按年月
+            </button>
+            <button
+              id="rangeTabBtnCustom"
+              className="range-tab"
+              type="button"
+              role="tab"
+              data-range-tab="custom"
+              aria-selected="false"
+              aria-controls="rangePaneCustom"
+              tabIndex={-1}
+            >
+              自定义
+            </button>
           </div>
-          <button className="modal-close" type="button" data-modal-close="rangeModal" aria-label="关闭时间区间选择">
+          <button className="modal-close range-close" type="button" data-modal-close="rangeModal" aria-label="关闭时间选择">
             <Ph name="x" />
           </button>
         </div>
 
         <div className="range-body">
-          <div className="range-presets" id="rangePresets" role="group" aria-label="快捷区间" />
-
-          <div className="range-calendar">
-            <div className="range-calendar-head">
-              <button id="rangePrevMonth" className="range-nav" type="button" aria-label="上一个月">
-                <Ph name="caret-left" />
-              </button>
-              <div className="range-month-titles" id="rangeMonthTitles" aria-live="polite" />
-              <button id="rangeNextMonth" className="range-nav" type="button" aria-label="下一个月">
-                <Ph name="caret-right" />
+          <div id="rangePaneYm" className="range-pane" role="tabpanel" aria-labelledby="rangeTabBtnYm">
+            <div className="range-year-bar">
+              <div className="range-year-stepper">
+                <button id="rangePrevYear" className="range-nav" type="button" aria-label="上一年">
+                  <Ph name="caret-left" />
+                </button>
+                <strong className="range-year-title num" id="rangeJumpYearTitle" aria-live="polite" />
+                <button id="rangeNextYear" className="range-nav" type="button" aria-label="下一年">
+                  <Ph name="caret-right" />
+                </button>
+              </div>
+              <button id="rangePickFullYear" className="range-year-pick" type="button">
+                <span id="rangePickFullYearLabel">选择全年</span>
               </button>
             </div>
-            <div className="range-months" id="rangeMonths" />
+            <div className="range-month-matrix" id="rangeMonthMatrix" role="group" aria-label="月份快速选择" />
+            <div className="range-ym-foot">
+              <button id="rangeResetCurrent" className="range-reset-btn" type="button">
+                回到本月
+              </button>
+            </div>
+          </div>
+
+          <div id="rangePaneCustom" className="range-pane" role="tabpanel" aria-labelledby="rangeTabBtnCustom" hidden>
+            <div className="range-span-readout num" id="rangeSpanReadout" aria-live="polite">
+              <span className="range-span-point">
+                <small>开始日期</small>
+                <strong id="rangeStartReadout">--</strong>
+              </span>
+              <span className="range-span-sep" aria-hidden="true">—</span>
+              <span className="range-span-point">
+                <small>结束日期</small>
+                <strong id="rangeEndReadout">--</strong>
+              </span>
+            </div>
+
+            <div className="range-presets" id="rangePresets" role="group" aria-label="快捷区间" />
+
+            <div className="range-calendar">
+              <div className="range-calendar-head">
+                <button id="rangePrevMonth" className="range-nav" type="button" aria-label="上一个月">
+                  <Ph name="caret-left" />
+                </button>
+                <div className="range-month-titles" id="rangeMonthTitles" aria-live="polite" />
+                <button id="rangeNextMonth" className="range-nav" type="button" aria-label="下一个月">
+                  <Ph name="caret-right" />
+                </button>
+              </div>
+              <div className="range-months" id="rangeMonths" />
+            </div>
           </div>
         </div>
 
-        <div className="range-footer">
+        <div className="range-footer" id="rangeFooter" hidden>
           <p className="range-summary" id="rangeSummary" aria-live="polite" />
           <div className="range-actions">
             <button id="rangeCancel" className="btn btn-quiet" type="button">
               取消
             </button>
             <button id="rangeApply" className="btn btn-primary" type="button">
-              应用区间
+              确定
             </button>
           </div>
         </div>

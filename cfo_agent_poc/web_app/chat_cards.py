@@ -42,8 +42,13 @@ COMPARISON_KEYWORDS = (
     "同比",
     "环比",
     "vs",
+    "比去年",
+    "去年比",
+    "和去年",
     "比上月",
+    "上月比",
     "比上周",
+    "上周比",
     "比昨天",
     "多花了吗",
     "少花了吗",
@@ -167,6 +172,10 @@ def _elapsed_and_total_days(period: str, period_range: dict | None, now_dt: date
     if period == "month":
         days_in_month = calendar.monthrange(today.year, today.month)[1]
         return max(1, today.day), days_in_month
+    if period == "year":
+        year_start = date(today.year, 1, 1)
+        total_days = 366 if calendar.isleap(today.year) else 365
+        return max(1, (today - year_start).days + 1), total_days
 
     start_d = _parse_iso_date((period_range or {}).get("start"))
     end_d = _parse_iso_date((period_range or {}).get("end"))
@@ -179,6 +188,11 @@ def _elapsed_and_total_days(period: str, period_range: dict | None, now_dt: date
     return 1, 1
 
 
+def _annual_budget_from_month(budgets: dict | None) -> float:
+    month_budget = _round2((budgets or {}).get("month"))
+    return _round2(month_budget * 12) if month_budget > 0 else 0.0
+
+
 def _resolve_budget_scope(period: str, budgets: dict, message: str) -> tuple[str | None, float]:
     """匹配最贴合当前问题/周期的预算档位。"""
     msg = message or ""
@@ -188,8 +202,12 @@ def _resolve_budget_scope(period: str, budgets: dict, message: str) -> tuple[str
         return "week", _round2(budgets.get("week"))
     if any(k in msg for k in ("月预算", "本月预算", "这个月预算", "月底")):
         return "month", _round2(budgets.get("month"))
-    mapping = {"today": "day", "week": "week", "month": "month"}
+    if any(k in msg for k in ("年预算", "今年预算", "年度预算", "全年预算")):
+        return "year", _annual_budget_from_month(budgets)
+    mapping = {"today": "day", "week": "week", "month": "month", "year": "year"}
     key = mapping.get(period)
+    if key == "year":
+        return "year", _annual_budget_from_month(budgets)
     if key:
         return key, _round2(budgets.get(key))
     # 自定义/全部周期若用户显式问预算，优先取月预算再退回周/日预算
@@ -208,7 +226,7 @@ def _budget_status(usage_pct: float) -> str:
 
 
 def _budget_scope_label(budget_key: str) -> str:
-    return {"day": "日预算", "week": "周预算", "month": "月预算"}.get(budget_key, "预算")
+    return {"day": "日预算", "week": "周预算", "month": "月预算", "year": "年预算参考"}.get(budget_key, "预算")
 
 
 def _extract_category_or_keyword_focus(message: str, orientation: dict) -> tuple[str | None, str | None, str]:
@@ -278,9 +296,12 @@ def build_spending_overview_card(
 
     # 迷你预算进度条（仅在当前周期有对应预算时附带）
     budget_block = None
-    budget_key_map = {"today": "day", "week": "week", "month": "month"}
+    budget_key_map = {"today": "day", "week": "week", "month": "month", "year": "year"}
     b_key = budget_key_map.get(period)
-    b_limit = _round2((budgets or {}).get(b_key)) if b_key else 0.0
+    if b_key == "year":
+        b_limit = _annual_budget_from_month(budgets)
+    else:
+        b_limit = _round2((budgets or {}).get(b_key)) if b_key else 0.0
     if b_key and b_limit > 0:
         usage = _pct(total, b_limit)
         budget_block = {
@@ -375,7 +396,7 @@ def build_budget_pace_card(
     usage_pct = _pct(spent, limit_cny)
     remaining = _round2(limit_cny - spent)
     status = _budget_status(usage_pct)
-    target_period = {"day": "today", "week": "week", "month": "month"}.get(budget_key, period)
+    target_period = {"day": "today", "week": "week", "month": "month", "year": "year"}.get(budget_key, period)
     elapsed_days, total_days = _elapsed_and_total_days(target_period, period_range, now_dt)
     remaining_days = max(0, total_days - elapsed_days)
 
@@ -878,7 +899,7 @@ def synthesize_chat_cards(
     # 2A. 预算与节奏类提问
     if _has_any(message, BUDGET_KEYWORDS):
         budget_key, _ = _resolve_budget_scope(period, budgets, message)
-        target_period = {"day": "today", "week": "week", "month": "month"}.get(budget_key or "", period)
+        target_period = {"day": "today", "week": "week", "month": "month", "year": "year"}.get(budget_key or "", period)
         # 若用户问的是与当前 UI 周期相同的预算，直接复用 orientation；否则仅查询对应预算周期
         if target_period == period:
             b_spent = _round2(cur_summary.get("total_outflow_cny"))
@@ -902,6 +923,14 @@ def synthesize_chat_cards(
                     "end": (week_start + timedelta(days=7)).isoformat(timespec="seconds"),
                 }
                 b_label = "本周"
+            elif target_period == "year":
+                year_start = today_start.replace(month=1, day=1)
+                next_year = year_start.replace(year=year_start.year + 1)
+                b_range = {
+                    "start": year_start.isoformat(timespec="seconds"),
+                    "end": next_year.isoformat(timespec="seconds"),
+                }
+                b_label = "今年"
             else:
                 month_start = today_start.replace(day=1)
                 next_month = (month_start.replace(day=28) + timedelta(days=4)).replace(day=1)
@@ -936,12 +965,16 @@ def synthesize_chat_cards(
         ]
 
     # 2B. 跨期对比提问（Demo 模式或未触发工具时的快速对比兜底）
-    if _has_any(message, COMPARISON_KEYWORDS) and period in {"today", "week", "month"}:
+    if _has_any(message, COMPARISON_KEYWORDS) and period in {"today", "week", "month", "year"}:
         start_d = _parse_iso_date(period_range.get("start"))
         end_d = _parse_iso_date(period_range.get("end"))
         if start_d and end_d and end_d > start_d:
             span = (end_d - start_d).days
-            if period == "month":
+            if period == "year":
+                prev_end = start_d
+                prev_start = date(start_d.year - 1, 1, 1)
+                prev_label = "去年"
+            elif period == "month":
                 prev_end = start_d
                 prev_month_last = prev_end - timedelta(days=1)
                 prev_start = prev_month_last.replace(day=1)

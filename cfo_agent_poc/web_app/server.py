@@ -570,6 +570,8 @@ def scoped_transactions(transactions: list[dict], period: str) -> list[dict]:
         return [tx for tx, paid_at in dated if start <= paid_at < end]
     if period == "month":
         return [tx for tx, paid_at in dated if paid_at.year == now.year and paid_at.month == now.month]
+    if period == "year":
+        return [tx for tx, paid_at in dated if paid_at.year == now.year]
     return [tx for tx, _ in dated]
 
 
@@ -1320,8 +1322,16 @@ def parse_custom_range(custom_range: dict | None) -> dict | None:
     }
 
 
-def custom_period_label(custom_range: dict | None) -> str:
-    """把闭区间日期读成中文；首尾同一天就只说那一天。"""
+def sanitize_period_label(raw: object) -> str:
+    """清理前端传入的自然周期展示名（如「2025年11月」「2025年」），拒绝换行与超长噪声。"""
+    if not isinstance(raw, str):
+        return ""
+    cleaned = re.sub(r"[\r\n\t]+", " ", raw).strip()
+    return cleaned[:32]
+
+
+def custom_period_label(custom_range: dict | None, *, current_year: int | None = None) -> str:
+    """把闭区间日期读成中文；首尾同一天只说那一天，跨年或非本年自动带上年份。"""
     if not isinstance(custom_range, dict):
         return "全部"
     try:
@@ -1331,8 +1341,15 @@ def custom_period_label(custom_range: dict | None) -> str:
         return "全部"
     if start > end:
         start, end = end, start
+    ref_year = current_year if current_year is not None else ledger_now().year
     if start == end:
+        if start.year != ref_year:
+            return f"{start.year}年{start.month}月{start.day}日"
         return f"{start.month}月{start.day}日"
+    if start.year != end.year:
+        return f"{start.year}年{start.month}月{start.day}日–{end.year}年{end.month}月{end.day}日"
+    if start.year != ref_year:
+        return f"{start.year}年{start.month}月{start.day}日–{end.month}月{end.day}日"
     return f"{start.month}月{start.day}日–{end.month}月{end.day}日"
 
 
@@ -1413,15 +1430,23 @@ def get_orientation_context(period: str, budgets: dict | None = None, custom_ran
         enabled_catalog = cats
 
     now_dt = ledger_now().replace(microsecond=0)
+    parsed_custom = parse_custom_range(custom_range) if period == "custom" else None
+    explicit_label = sanitize_period_label(custom_range.get("label")) if isinstance(custom_range, dict) else ""
+    if period == "custom":
+        resolved_label = (
+            explicit_label
+            if (parsed_custom and explicit_label)
+            else custom_period_label(custom_range, current_year=now_dt.year)
+        )
+    else:
+        resolved_label = PERIOD_LABELS.get(period, "全部")
     context: dict = {
         "today": now_dt.date().isoformat(),
         "now": now_dt.isoformat(timespec="seconds"),
         # 让模型理解"昨天/今晚"等相对时间时按账本时区算
         "timezone": ledger_tz_name(),
         "ui_selected_period": period,
-        "current_period_label": (
-            custom_period_label(custom_range) if period == "custom" else PERIOD_LABELS.get(period, "全部")
-        ),
+        "current_period_label": resolved_label,
         "user_budget_config": budgets or {},
         "data_range": data_range,
         "available_categories": cats,
@@ -3779,11 +3804,12 @@ class CFORequestHandler(SimpleHTTPRequestHandler):
             raw_body = self.rfile.read(length).decode("utf-8")
             payload = json.loads(raw_body or "{}")
             message = str(payload.get("message", "")).strip()
-            period = str(payload.get("period", "today"))
-            # 自定义区间的闭区间日期，校验交给 parse_custom_range，非法值退回「全部」。
+            period = str(payload.get("period", "month"))
+            # 自定义区间或历史步进周期的闭区间日期，校验交给 parse_custom_range，非法值退回「全部」。
             custom_range = {
                 "start": str(payload.get("start_date", ""))[:32],
                 "end": str(payload.get("end_date", ""))[:32],
+                "label": str(payload.get("period_label", ""))[:40],
             }
             history = payload.get("history") if isinstance(payload.get("history"), list) else []
             budgets = sanitized_budgets(payload.get("budgets"))

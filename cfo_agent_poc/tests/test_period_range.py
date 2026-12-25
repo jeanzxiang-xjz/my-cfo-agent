@@ -4,7 +4,9 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
+from unittest.mock import patch
 
 
 WEB_APP_DIR = Path(__file__).resolve().parents[1] / "web_app"
@@ -52,14 +54,28 @@ class ParseCustomRangeTests(unittest.TestCase):
 class CustomPeriodLabelTests(unittest.TestCase):
     def test_reads_as_a_chinese_date_span(self) -> None:
         self.assertEqual(
-            server.custom_period_label({"start": "2026-08-01", "end": "2026-08-15"}),
+            server.custom_period_label({"start": "2026-08-01", "end": "2026-08-15"}, current_year=2026),
             "8月1日–8月15日",
         )
 
     def test_single_day_says_one_day(self) -> None:
         self.assertEqual(
-            server.custom_period_label({"start": "2026-08-03", "end": "2026-08-03"}),
+            server.custom_period_label({"start": "2026-08-03", "end": "2026-08-03"}, current_year=2026),
             "8月3日",
+        )
+
+    def test_past_year_and_cross_year_include_year_prefix(self) -> None:
+        self.assertEqual(
+            server.custom_period_label({"start": "2025-08-01", "end": "2025-08-15"}, current_year=2026),
+            "2025年8月1日–8月15日",
+        )
+        self.assertEqual(
+            server.custom_period_label({"start": "2025-08-03", "end": "2025-08-03"}, current_year=2026),
+            "2025年8月3日",
+        )
+        self.assertEqual(
+            server.custom_period_label({"start": "2025-12-20", "end": "2026-01-05"}, current_year=2026),
+            "2025年12月20日–2026年1月5日",
         )
 
     def test_invalid_input_reads_as_all(self) -> None:
@@ -127,10 +143,11 @@ class OrientationContextCustomRangeTests(unittest.TestCase):
         self.addCleanup(self.temp_dir.cleanup)
 
     def test_summary_covers_exactly_the_selected_range(self) -> None:
-        with server.use_ledger(server.Ledger(self.db_path.parent, db_file=self.db_path)):
-            context = server.get_orientation_context(
-                "custom", {"day": 100}, {"start": "2026-08-01", "end": "2026-08-15"}
-            )
+        with patch.object(server, "ledger_now", return_value=datetime(2026, 8, 20, 12, 0)):
+            with server.use_ledger(server.Ledger(self.db_path.parent, db_file=self.db_path)):
+                context = server.get_orientation_context(
+                    "custom", {"day": 100}, {"start": "2026-08-01", "end": "2026-08-15"}
+                )
 
         self.assertEqual(context["current_period_label"], "8月1日–8月15日")
         self.assertEqual(
@@ -141,6 +158,21 @@ class OrientationContextCustomRangeTests(unittest.TestCase):
         # 18 + 32 + 50，两端的 500 / 900 都在区间外
         self.assertEqual(summary["outflow_transaction_count"], 3)
         self.assertAlmostEqual(summary["total_outflow_cny"], 100.0, places=2)
+
+    def test_stepped_natural_period_label_is_preserved(self) -> None:
+        with patch.object(server, "ledger_now", return_value=datetime(2027, 1, 15, 12, 0)):
+            with server.use_ledger(server.Ledger(self.db_path.parent, db_file=self.db_path)):
+                context = server.get_orientation_context(
+                    "custom",
+                    {"month": 5000},
+                    {"start": "2026-08-01", "end": "2026-08-31", "label": "2026年8月"},
+                )
+
+        self.assertEqual(context["current_period_label"], "2026年8月")
+        self.assertEqual(
+            context["current_period_date_range"],
+            {"start": "2026-08-01T00:00:00", "end": "2026-09-01T00:00:00"},
+        )
 
     def test_bad_custom_range_degrades_to_all(self) -> None:
         with server.use_ledger(server.Ledger(self.db_path.parent, db_file=self.db_path)):

@@ -285,9 +285,9 @@
     });
     changedRows.forEach((row, index) => {
       animateNode(row, [
-        { opacity: 0.45, transform: "translateY(4px)" },
+        { opacity: 0.6, transform: "translateY(2px)" },
         { opacity: 1, transform: "none" },
-      ], { duration: 220, delay: Math.min(index * 12, 72) });
+      ], { duration: 160, delay: Math.min(index * 10, 50) });
     });
 
     if (scope === "ledger") {
@@ -297,14 +297,14 @@
     VALUE_TARGETS.forEach((selector) => {
       if (previous.values.get(selector) === current.values.get(selector)) return;
       animateNode($(selector), [
-        { opacity: 0.48, transform: "translateY(4px)" },
+        { opacity: 0.62, transform: "translateY(2px)" },
         { opacity: 1, transform: "none" },
-      ], { duration: 220 });
+      ], { duration: 160 });
     });
 
     REGION_TARGETS.forEach((selector) => {
       if (previous.regions.get(selector) === current.regions.get(selector)) return;
-      animateNode($(selector), [{ opacity: 0.68 }, { opacity: 1 }], { duration: 180 });
+      animateNode($(selector), [{ opacity: 0.78 }, { opacity: 1 }], { duration: 150 });
     });
   }
 

@@ -165,13 +165,18 @@ let state = {
   categoryConfirm: null,
   generatedAt: null,
   ledgerTimeZone: DEFAULT_LEDGER_TIME_ZONE,
-  period: "today",
+  period: "month",
+  // 自然周期（周 / 月 / 年）相对于当期的步进偏移：0 = 当期进行中，负数 = 往过去回退 N 期。
+  periodOffset: 0,
   // 自定义区间 { start, end }，两端都是当天零点，end 为闭区间的最后一天。
   // period === "custom" 时它就是全站唯一的时间尺度。
   customRange: null,
-  // 从自定义切回去时落到哪一档。
-  lastPresetPeriod: "today",
-  // 区间选择面板的草稿态，未点「应用」之前不影响页面。
+  // 从自定义切回去时落到哪一档及对应偏移。
+  lastPresetPeriod: "month",
+  lastPresetOffset: 0,
+  // 区间选择面板的视图模式（ym = 按年月 / custom = 自定义）与年份游标。
+  rangeModalTab: "ym",
+  rangeJumpYear: null,
   rangeDraft: null,
   rangeCursor: null,
   rangeHoverKey: null,
@@ -196,13 +201,14 @@ let state = {
   freshUploadToken: null,
   snapshotLoadedAt: 0,
   budgets: loadBudgetConfig(),
-  trendMode: "day",
+  trendMode: "month",
   activeTrendSeries: [],
   trendSelected: null,
   // 图表窗口的终点。null = 到今天为止；下钻区翻页翻出窗口时才会被挪到过去。
   trendWindowEnd: null,
-  // 周 / 月下钻里选中的那一天（dateKey），右栏「当日明细」跟着它走。
+  // 周 / 月下钻里选中的那一天（dateKey），年下钻里选中的那一个月（YYYY-MM），右栏明细跟着它走。
   trendDayKey: null,
+  trendMonthKey: null,
   classificationPendingCount: 0,
   activeEvidenceUid: null,
   evidencePayload: null,
@@ -513,23 +519,12 @@ function sameDay(a, b) {
   return dateKey(a) === dateKey(b);
 }
 
-function inSameMonth(date, anchor) {
-  return date.getFullYear() === anchor.getFullYear() && date.getMonth() === anchor.getMonth();
-}
-
 function startOfWeek(date) {
   const start = new Date(date);
   const day = start.getDay() || 7;
   start.setHours(0, 0, 0, 0);
   start.setDate(start.getDate() - day + 1);
   return start;
-}
-
-function inSameWeek(date, anchor) {
-  const start = startOfWeek(anchor);
-  const end = new Date(start);
-  end.setDate(start.getDate() + 7);
-  return date >= start && date < end;
 }
 
 const LEDGER_CLOCK_OPTIONS = {
@@ -581,6 +576,10 @@ function addDays(date, days) {
 
 function addMonths(date, months) {
   return new Date(date.getFullYear(), date.getMonth() + months, 1);
+}
+
+function daysInYear(year) {
+  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0 ? 366 : 365;
 }
 
 function normalizeAmount(tx) {
@@ -648,22 +647,62 @@ function customBounds(range = state.customRange) {
   return { start: startOfDay(range.start), end: addDays(startOfDay(range.end), 1) };
 }
 
-function scopedTransactions(period = state.period) {
-  const anchor = getAnchorDate();
-  // 自定义区间是第五种作用域，从这里分流，上面所有渲染函数就不用各自长一个分支。
+/**
+ * 统一计算当前时间尺度的半开边界 [start, end)。
+ * 自然周期（周 / 月 / 年）支持负向步进 offset（0 = 当期进行中，< 0 = 历史已完结期）。
+ */
+function activePeriodBounds(period = state.period, offset = state.periodOffset) {
+  const today = startOfDay(getAnchorDate());
   if (period === "custom") {
     const bounds = customBounds();
-    return bounds ? transactionsBetween(bounds.start, bounds.end) : [];
+    return bounds
+      ? { ...bounds, ongoing: bounds.start <= today && today < bounds.end, unit: "custom", offset: 0 }
+      : null;
   }
-  return analysisTransactions().filter((tx) => {
-    const paidAt = parseDate(tx.paid_at);
-    if (Number.isNaN(paidAt.getTime())) return false;
-    if (paidAt > anchor) return false;
-    if (period === "today") return sameDay(paidAt, anchor);
-    if (period === "week") return inSameWeek(paidAt, anchor);
-    if (period === "month") return inSameMonth(paidAt, anchor);
-    return true;
-  });
+  if (period === "week") {
+    const start = addDays(startOfWeek(today), offset * 7);
+    const end = addDays(start, 7);
+    return { start, end, ongoing: offset === 0, unit: "week", offset };
+  }
+  if (period === "month") {
+    const start = new Date(today.getFullYear(), today.getMonth() + offset, 1);
+    const end = addMonths(start, 1);
+    return { start, end, ongoing: offset === 0, unit: "month", offset };
+  }
+  if (period === "year") {
+    const start = new Date(today.getFullYear() + offset, 0, 1);
+    const end = new Date(start.getFullYear() + 1, 0, 1);
+    return { start, end, ongoing: offset === 0, unit: "year", offset };
+  }
+  return null;
+}
+
+function periodFloorYear() {
+  const today = startOfDay(getAnchorDate());
+  const earliest = earliestTrendDate();
+  return earliest ? Math.min(earliest.getFullYear(), today.getFullYear() - 1) : today.getFullYear() - 1;
+}
+
+function canStepPeriod(step, period = state.period, offset = state.periodOffset) {
+  if (!["week", "month", "year"].includes(period)) return false;
+  const nextOffset = offset + step;
+  if (step > 0) return nextOffset <= 0;
+  const target = activePeriodBounds(period, nextOffset);
+  if (!target) return false;
+  const floor = new Date(periodFloorYear(), 0, 1);
+  return target.end > floor;
+}
+
+function scopedTransactions(period = state.period, offset = state.periodOffset) {
+  const anchor = getAnchorDate();
+  if (period === "all") {
+    return analysisTransactions().filter((tx) => {
+      const paidAt = parseDate(tx.paid_at);
+      return !Number.isNaN(paidAt.getTime()) && paidAt <= anchor;
+    });
+  }
+  const bounds = activePeriodBounds(period, offset);
+  return bounds ? transactionsBetween(bounds.start, bounds.end) : [];
 }
 
 function transactionsBetween(start, end) {
@@ -741,7 +780,8 @@ function formatMoneyShort(value) {
 function displayDate(value) {
   const d = parseDate(value);
   if (Number.isNaN(d.getTime())) return "--";
-  return `${d.getMonth() + 1}月${d.getDate()}日 ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  const prefix = d.getFullYear() !== getAnchorDate().getFullYear() ? `${d.getFullYear()}年` : "";
+  return `${prefix}${d.getMonth() + 1}月${d.getDate()}日 ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
 function displayDateTime(value) {
@@ -750,88 +790,251 @@ function displayDateTime(value) {
   return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
+function formatContextualDate(date, { short = false, forceYear = false } = {}) {
+  const showYear = forceYear || date.getFullYear() !== getAnchorDate().getFullYear();
+  if (short) {
+    return showYear
+      ? `${String(date.getFullYear()).slice(-2)}/${date.getMonth() + 1}/${date.getDate()}`
+      : formatShortDate(date);
+  }
+  return showYear
+    ? `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`
+    : shortChineseDate(date);
+}
+
 /**
- * 自定义区间的读法。short 用于顶栏分段和句子里的时间状语（7/28–8/12），
- * 完整式用于面板与提问文案（7月28日–8月12日）。首尾同一天时只说一天。
+ * 自定义区间的读法。short 用于顶栏分段和句子里的时间状语，
+ * 完整式用于面板与提问文案。跨年或非本年自动补齐年份前缀，避免跨年日期歧义。
  */
 function customRangeLabel(range = state.customRange, { short = false } = {}) {
   if (!range?.start || !range?.end) return "自定义";
+  const anchorYear = getAnchorDate().getFullYear();
+  const startYear = range.start.getFullYear();
+  const endYear = range.end.getFullYear();
+  const crossYear = startYear !== endYear;
+  const nonCurrent = startYear !== anchorYear || endYear !== anchorYear;
+  if (sameDay(range.start, range.end)) {
+    return formatContextualDate(range.start, { short, forceYear: nonCurrent });
+  }
+  if (crossYear) {
+    return `${formatContextualDate(range.start, { short, forceYear: true })}–${formatContextualDate(range.end, { short, forceYear: true })}`;
+  }
+  if (nonCurrent) {
+    const startPart = formatContextualDate(range.start, { short, forceYear: true });
+    const endPart = short ? formatShortDate(range.end) : shortChineseDate(range.end);
+    return `${startPart}–${endPart}`;
+  }
   const format = short ? formatShortDate : shortChineseDate;
-  if (sameDay(range.start, range.end)) return format(range.start);
   return `${format(range.start)}–${format(range.end)}`;
 }
 
-function periodName(period = state.period) {
-  if (period === "today") return "今日净支出";
-  if (period === "week") return "本周累计支出";
-  if (period === "month") return "本月累计支出";
+/**
+ * 自然周期（周 / 月 / 年 + 偏移）在顶栏、首屏、分析卡、快捷提问与服务端上下文中的统一读法。
+ */
+function naturalPeriodText(period = state.period, offset = state.periodOffset) {
+  const anchorYear = getAnchorDate().getFullYear();
+  if (period === "week") {
+    const bounds = activePeriodBounds("week", offset);
+    const last = addDays(bounds.end, -1);
+    const spanShort = customRangeLabel({ start: bounds.start, end: last }, { short: true });
+    const spanCompact =
+      bounds.start.getFullYear() === last.getFullYear() && bounds.start.getMonth() === last.getMonth()
+        ? `${bounds.start.getMonth() + 1}/${bounds.start.getDate()}–${last.getDate()}`
+        : spanShort;
+    const spanLong = customRangeLabel({ start: bounds.start, end: last }, { short: false });
+    if (offset === 0) {
+      return {
+        label: "本周",
+        title: "本周累计支出",
+        analysis: "本周消费分析",
+        stepperMain: spanShort,
+        stepperShort: spanCompact,
+        resetLabel: "回到本周",
+        when: "我本周",
+        span: "这周",
+        chip: "本周",
+        serverLabel: "本周",
+      };
+    }
+    if (offset === -1) {
+      return {
+        label: `上周 (${spanShort})`,
+        title: "上周累计支出",
+        analysis: "上周消费分析",
+        stepperMain: spanShort,
+        stepperShort: spanCompact,
+        resetLabel: "回到本周",
+        when: `上周（${spanLong}）我`,
+        span: `上周（${spanLong}）`,
+        chip: "上周",
+        serverLabel: `上周（${spanLong}）`,
+      };
+    }
+    return {
+      label: spanShort,
+      title: `${spanShort} 周累计支出`,
+      analysis: `${spanShort} 周消费分析`,
+      stepperMain: spanShort,
+      stepperShort: spanCompact,
+      resetLabel: "回到本周",
+      when: `${spanLong} 我`,
+      span: spanLong,
+      chip: spanShort,
+      serverLabel: spanLong,
+    };
+  }
+  if (period === "month") {
+    const bounds = activePeriodBounds("month", offset);
+    const y = bounds.start.getFullYear();
+    const m = bounds.start.getMonth() + 1;
+    const ymFull = `${y}年${m}月`;
+    const ymShort = `${String(y).slice(-2)}.${String(m).padStart(2, "0")}`;
+    const chipText = y === anchorYear ? `${m}月` : `${String(y).slice(-2)}年${m}月`;
+    if (offset === 0) {
+      return {
+        label: "本月",
+        title: "本月累计支出",
+        analysis: "本月消费分析",
+        stepperMain: ymFull,
+        stepperShort: ymShort,
+        resetLabel: "回到本月",
+        when: "我本月",
+        span: "这个月",
+        chip: "本月",
+        serverLabel: "本月",
+      };
+    }
+    return {
+      label: ymFull,
+      title: `${ymFull}累计支出`,
+      analysis: `${ymFull}消费分析`,
+      stepperMain: ymFull,
+      stepperShort: ymShort,
+      resetLabel: "回到本月",
+      when: `${ymFull}我`,
+      span: ymFull,
+      chip: chipText,
+      serverLabel: ymFull,
+    };
+  }
+  if (period === "year") {
+    const bounds = activePeriodBounds("year", offset);
+    const y = bounds.start.getFullYear();
+    const yFull = `${y}年`;
+    if (offset === 0) {
+      return {
+        label: "今年",
+        title: `${yFull}累计支出`,
+        analysis: `${yFull}消费分析`,
+        stepperMain: yFull,
+        stepperShort: yFull,
+        resetLabel: "回到今年",
+        when: "我今年",
+        span: "今年",
+        chip: "今年",
+        serverLabel: "今年",
+      };
+    }
+    return {
+      label: yFull,
+      title: `${yFull}全年支出`,
+      analysis: `${yFull}消费分析`,
+      stepperMain: yFull,
+      stepperShort: yFull,
+      resetLabel: "回到今年",
+      when: `${yFull}我`,
+      span: yFull,
+      chip: yFull,
+      serverLabel: yFull,
+    };
+  }
+  return {
+    label: "全部",
+    title: "全部记录支出",
+    analysis: "整体消费分析",
+    stepperMain: "全部记录",
+    stepperShort: "全部",
+    resetLabel: "回到本月",
+    when: "这份账本里，我",
+    span: "记账以来",
+    chip: "全部",
+    serverLabel: "全部",
+  };
+}
+
+function periodName(period = state.period, offset = state.periodOffset) {
   if (period === "custom") return `${customRangeLabel(state.customRange, { short: true })} 累计支出`;
-  return "全部记录支出";
+  return naturalPeriodText(period, offset).title;
 }
 
-function periodLabel(period = state.period) {
-  if (period === "today") return "今日";
-  if (period === "week") return "本周";
-  if (period === "month") return "本月";
+function periodLabel(period = state.period, offset = state.periodOffset) {
   if (period === "custom") return customRangeLabel(state.customRange, { short: true });
-  return "全部";
+  return naturalPeriodText(period, offset).label;
 }
 
-function consumptionAnalysisTitle(period = state.period) {
-  if (period === "today") return "今日消费分析";
-  if (period === "week") return "本周消费分析";
-  if (period === "month") return "本月消费分析";
+function consumptionAnalysisTitle(period = state.period, offset = state.periodOffset) {
   if (period === "custom") return `${customRangeLabel(state.customRange, { short: true })} 消费分析`;
-  return "整体消费分析";
+  return naturalPeriodText(period, offset).analysis;
 }
 
 // 快捷提问模板：文字随顶部选中的时段变化，避免提问时间词与所选时段语义不匹配。
 const QUICK_PROMPT_TEMPLATES = {
   spend: {
-    label: { today: "今日支出", week: "本周支出", month: "本月支出", all: "全部支出" },
+    label: { week: "本周支出", month: "本月支出", year: "今年支出", all: "全部支出" },
     question: {
-      today: "我今天花了多少钱？",
       week: "我本周花了多少钱？",
       month: "我本月花了多少钱？",
+      year: "我今年花了多少钱？",
       all: "我一共花了多少钱？",
     },
   },
   largest: {
     question: {
-      today: "今天最大的支出是什么？",
       week: "本周最大的支出是什么？",
       month: "本月最大的支出是什么？",
+      year: "今年最大的一笔支出是什么？",
       all: "目前最大的一笔支出是什么？",
     },
   },
   analysis: {
     question: {
-      today: "分析下我今天的消费情况",
       week: "分析下我本周的消费情况",
       month: "分析下我本月的消费情况",
+      year: "分析下我今年的消费情况",
       all: "分析下我目前整体的消费情况",
     },
   },
   takeout: {
     question: {
-      today: "我今天外卖点得多吗？",
       week: "我本周外卖点得多吗？",
       month: "我本月外卖点得多吗？",
+      year: "我今年外卖点得多吗？",
       all: "我最近外卖点得多吗？",
     },
   },
   budget: {
     question: {
-      today: "今日预算使用率是多少？",
       week: "本周预算使用率是多少？",
       month: "本月预算使用率是多少？",
+      year: "今年预算使用率是多少？",
       all: "预算使用率是多少？",
     },
   },
 };
 
-// 自定义区间没法预先建表，改成把区间读法插进句子里现拼。
+// 自定义区间或步进后的历史自然周期没法预先建死表，按当前时段读法现拼。
 function customQuickPrompts() {
+  if (state.period !== "custom" && state.periodOffset < 0) {
+    const info = naturalPeriodText(state.period, state.periodOffset);
+    const label = info.serverLabel;
+    return {
+      spend: { label: "当期支出", question: `${label}我花了多少钱？` },
+      largest: { question: `${label}最大的支出是什么？` },
+      analysis: { question: `分析下我${label}的消费情况` },
+      takeout: { question: `${label}我外卖点得多吗？` },
+      budget: { question: `${label}的预算执行情况怎么样？` },
+    };
+  }
   const label = customRangeLabel(state.customRange);
   return {
     spend: { label: "区间支出", question: `${label} 我花了多少钱？` },
@@ -844,7 +1047,7 @@ function customQuickPrompts() {
 }
 
 function updateQuickPrompts(period = state.period) {
-  if (period === "custom" && state.customRange) {
+  if ((period === "custom" && state.customRange) || (["week", "month", "year"].includes(period) && state.periodOffset < 0)) {
     const templates = customQuickPrompts();
     document.querySelectorAll(".quick-prompts button").forEach((button) => {
       const template = templates[button.dataset.promptKey];
@@ -854,7 +1057,7 @@ function updateQuickPrompts(period = state.period) {
     });
     return;
   }
-  const key = ["today", "week", "month"].includes(period) ? period : "all";
+  const key = ["week", "month", "year"].includes(period) ? period : "all";
   document.querySelectorAll(".quick-prompts button").forEach((button) => {
     const template = QUICK_PROMPT_TEMPLATES[button.dataset.promptKey];
     if (!template) return;
@@ -897,7 +1100,7 @@ const PROMPT_LIBRARY = [
   {
     id: "landing",
     family: "forecast",
-    label: (ctx) => (ctx.period === "week" ? "到周日花多少" : "月底会花多少"),
+    label: (ctx) => (ctx.period === "week" ? "到周日花多少" : ctx.period === "year" ? "年底会花多少" : "月底会花多少"),
     hook: "照这个速度走下去，会停在哪",
     needs: (ctx) => ctx.inProgress && ctx.elapsedDays >= ctx.minElapsed && ctx.remainingDays >= 2 && ctx.count >= 3,
     // 照这个速度会超、但眼下还没超：这正是最该提前看一眼的时候
@@ -1014,7 +1217,7 @@ const PROMPT_LIBRARY = [
     family: "review",
     label: "我是哪种消费者",
     hook: "让账本替你画一张像",
-    needs: (ctx) => ctx.period !== "today" && ctx.count >= 15 && ctx.activeDays >= 7,
+    needs: (ctx) => ctx.count >= 15 && ctx.activeDays >= 7,
     urgent: (ctx) => ctx.closing,
     question: (ctx) => `用三句话说说，${ctx.span}的我是个什么样的消费者？`,
   },
@@ -1023,7 +1226,7 @@ const PROMPT_LIBRARY = [
     family: "review",
     label: "起个标题",
     hook: "用一句话记住这段日子",
-    needs: (ctx) => ctx.period !== "today" && ctx.count >= 8 && ctx.activeDays >= 3,
+    needs: (ctx) => ctx.count >= 8 && ctx.activeDays >= 3,
     urgent: (ctx) => ctx.closing,
     question: (ctx) => `如果给${ctx.span}的消费起个标题，会是什么？`,
   },
@@ -1061,21 +1264,15 @@ const FIXED_CATEGORY_IDS = new Set([
 ]);
 
 /** 模板里的时间状语（带主语）。「我的常问」的跟随时段也用它，两处口径一致。 */
-function promptWhen(period = state.period) {
+function promptWhen(period = state.period, offset = state.periodOffset) {
   if (period === "custom" && state.customRange) return `${customRangeLabel(state.customRange)} `;
-  if (period === "today") return "我今天";
-  if (period === "week") return "我本周";
-  if (period === "month") return "我本月";
-  return "这份账本里，我";
+  return naturalPeriodText(period, offset).when;
 }
 
 /** 不带主语的时段名词，能放进句子中间：「按这个月的外卖频率」「这周哪笔钱花得最值」。 */
-function promptSpan(period = state.period) {
+function promptSpan(period = state.period, offset = state.periodOffset) {
   if (period === "custom" && state.customRange) return customRangeLabel(state.customRange);
-  if (period === "today") return "今天";
-  if (period === "week") return "这周";
-  if (period === "month") return "这个月";
-  return "记账以来";
+  return naturalPeriodText(period, offset).span;
 }
 
 function countCategory(transactions, id) {
@@ -1095,13 +1292,13 @@ function promptContext(period = state.period) {
     .sort((a, b) => b[1].amount - a[1].amount);
   const scopedTotal = Object.values(categories).reduce((total, item) => total + item.amount, 0);
 
-  // 周 / 月还没过完，才谈得上「照这个节奏到期末」。
-  const inProgress = period === "week" || period === "month";
+  // 周 / 月 / 年且停在当期（offset === 0）还没过完，才谈得上「照这个节奏到期末」。
+  const inProgress = state.periodOffset === 0 && ["week", "month", "year"].includes(period);
   const elapsedDays = elapsedDaysInPeriod(period);
   const totalDays = periodTotalDays(period);
   const remainingDays = inProgress ? Math.max(totalDays - elapsedDays, 0) : 0;
   const budgetKey = budgetKeyForPeriod(period);
-  const budget = inProgress && budgetKey ? Number(state.budgets?.[budgetKey]) || 0 : 0;
+  const budget = inProgress && budgetKey ? budgetAmountForMode(budgetKey) : 0;
 
   // 整本账的历史：最近一个月对比之前两个月，用于悄悄变化和下月预测。
   const anchor = getAnchorDate();
@@ -1127,10 +1324,10 @@ function promptContext(period = state.period) {
     period,
     when: promptWhen(period),
     span: promptSpan(period),
-    periodEnd: period === "week" ? "周日" : "月底",
+    periodEnd: period === "week" ? "周日" : period === "year" ? "年底" : "月底",
     count: selected.length,
     activeDays: Object.keys(groupByDay(selected)).length,
-    spanDays: period === "today" ? 1 : elapsedDays,
+    spanDays: elapsedDays,
     takeoutCount: countCategory(selected, "food_delivery"),
     drinkCount: countCategory(selected, "coffee_tea"),
     topFlex: flexEntries.length ? categoryLabel(flexEntries[0][0]) : "",
@@ -1141,12 +1338,15 @@ function promptContext(period = state.period) {
     totalDays,
     remainingDays,
     // 刚开头几天的日均太飘，外推出来的数没有参考价值
-    minElapsed: period === "week" ? 3 : 5,
+    minElapsed: period === "week" ? 3 : period === "year" ? 20 : 5,
     spent,
     budget,
     projected: elapsedDays > 0 ? (spent / elapsedDays) * totalDays : 0,
     // 周期快结束了：该复盘的时候
-    closing: (period === "month" && remainingDays <= 3) || (period === "week" && remainingDays <= 1),
+    closing:
+      (period === "month" && remainingDays <= 3)
+      || (period === "week" && remainingDays <= 1)
+      || (period === "year" && remainingDays <= 20),
 
     historyDays,
     hasHistory: historyDays >= 60 && recent.length >= 5 && prior.length >= 8,
@@ -1297,12 +1497,9 @@ function renderGuessPrompts() {
  * 胶囊上那枚时段前缀。用短词而不是 periodLabel：自定义区间的读法是「5/30–8/10」，
  * 塞进一枚 28px 的胶囊会把整条轨道撑开，完整区间留在 title 和 aria-label 里。
  */
-function promptChipScope(period = state.period) {
-  if (period === "today") return "今日";
-  if (period === "week") return "本周";
-  if (period === "month") return "本月";
+function promptChipScope(period = state.period, offset = state.periodOffset) {
   if (period === "custom") return "区间";
-  return "全部";
+  return naturalPeriodText(period, offset).chip;
 }
 
 /** 「我的常问」发出去的整句。跟随时段的那些要带上时间状语，才吃得到服务端预注入的汇总。 */
@@ -1352,12 +1549,12 @@ function renderMyPrompts() {
   });
 }
 
-/** 自定义区间要连日期一起算进签名，不然「换了一段区间」看着像没变。 */
+/** 自定义区间与历史步进偏移要一起算进签名，不然「往回翻了一期」看着像没变。 */
 function promptScopeSignature() {
   if (state.period === "custom" && state.customRange) {
     return `custom:${dateKey(state.customRange.start)}~${dateKey(state.customRange.end)}`;
   }
-  return state.period;
+  return `${state.period}:${state.periodOffset}`;
 }
 
 /*
@@ -1727,13 +1924,20 @@ function promptPreviewHtml(draft) {
     `;
   }
   const activePeriod = state.period;
+  const activeKey = activePeriod === "custom"
+    ? "custom"
+    : state.periodOffset < 0
+      ? "history"
+      : activePeriod;
   const chips = [
-    { key: "today", label: "今日" },
     { key: "week", label: "本周" },
     { key: "month", label: "本月" },
+    { key: "year", label: "今年" },
     { key: "all", label: "全部" },
   ];
-  if (activePeriod === "custom" && state.customRange) {
+  if (activeKey === "history") {
+    chips.push({ key: "history", label: periodLabel() });
+  } else if (activePeriod === "custom" && state.customRange) {
     chips.push({ key: "custom", label: customRangeLabel(state.customRange, { short: true }) });
   }
   const actualPrefix = promptWhen();
@@ -1741,7 +1945,7 @@ function promptPreviewHtml(draft) {
     <span class="prompt-preview-head">
       <span class="prompt-preview-kicker">自动带入当前顶栏时段</span>
       <span class="prompt-preview-chips" aria-hidden="true">
-        ${chips.map((chip) => `<span class="prompt-preview-chip${chip.key === activePeriod ? " is-active" : ""}">${escapeHtml(chip.label)}</span>`).join("")}
+        ${chips.map((chip) => `<span class="prompt-preview-chip${chip.key === activeKey ? " is-active" : ""}">${escapeHtml(chip.label)}</span>`).join("")}
       </span>
     </span>
     <span class="prompt-preview-sentence">
@@ -2161,40 +2365,63 @@ function emptyState({ icon = "empty", title, hint = "", action = "" }) {
   `;
 }
 
+function annualBudgetAmount(budgets = state.budgets) {
+  const monthBudget = Number(budgets?.month) || 0;
+  return monthBudget > 0 ? monthBudget * 12 : 0;
+}
+
+function budgetAmountForMode(mode = state.trendMode) {
+  if (mode === "year") return annualBudgetAmount();
+  return Number(state.budgets?.[mode]) || 0;
+}
+
 function budgetLabel(mode = state.trendMode) {
   if (mode === "day") return "日预算";
   if (mode === "week") return "周预算";
+  if (mode === "year") return "年预算参考";
   return "月预算";
 }
 
-/** 顶部周期 → 预算口径。「全部」没有对应预算。 */
+/** 顶部周期 → 预算口径。「全部」与「自定义」没有对应自然周期预算。 */
 function budgetKeyForPeriod(period = state.period) {
-  if (period === "today") return "day";
   if (period === "week") return "week";
   if (period === "month") return "month";
+  if (period === "year") return "year";
   return null;
 }
 
-/** 顶部周期 → 趋势刻度。「全部」是历史累计，月度是最接近的粒度。 */
+/** 顶部周期 → 趋势刻度。「全部」是历史累计，跨年时看月度或年度最直观。 */
 function trendModeForPeriod(period = state.period) {
   // 自定义区间没有天然刻度，按跨度挑一个不会把柱子压成一片的粒度。
   if (period === "custom") {
     const bounds = customBounds();
     if (!bounds) return "month";
     const days = Math.round((bounds.end - bounds.start) / 86400000);
-    return days <= 14 ? "day" : days <= 120 ? "week" : "month";
+    return days <= 14 ? "day" : days <= 120 ? "week" : days <= 400 ? "month" : "year";
   }
   return budgetKeyForPeriod(period) || "month";
 }
 
-/** 图表的读法跟着窗口走：翻到过去时「近 7 天」「本年」就不成立了。 */
+/** 图表的读法跟着窗口走：翻到过去时「近 7 天」「近 12 个月」就不成立了。 */
 function trendModeTitle(mode = state.trendMode, series = state.activeTrendSeries) {
   const first = series[0];
   const last = series[series.length - 1];
   if (!first || !last) return "现金流趋势";
-  if (mode === "day") return `${formatShortDate(first.start)}–${formatShortDate(last.start)} 每日支出`;
-  if (mode === "week") return `${formatShortDate(first.start)}–${formatShortDate(addDays(last.end, -1))} 周度支出`;
-  return `${first.start.getFullYear()}年月度支出`;
+  if (mode === "day") {
+    return `${formatContextualDate(first.start, { short: true })}–${formatContextualDate(last.start, { short: true })} 每日支出`;
+  }
+  if (mode === "week") {
+    return `${formatContextualDate(first.start, { short: true })}–${formatContextualDate(addDays(last.end, -1), { short: true })} 周度支出`;
+  }
+  if (mode === "year") {
+    return first.start.getFullYear() === last.start.getFullYear()
+      ? `${first.start.getFullYear()}年年度支出`
+      : `${first.start.getFullYear()}年–${last.start.getFullYear()}年 年度支出`;
+  }
+  if (first.start.getFullYear() === last.start.getFullYear()) {
+    return `${first.start.getFullYear()}年月度支出`;
+  }
+  return `${first.start.getFullYear()}年${first.start.getMonth() + 1}月–${last.start.getFullYear()}年${last.start.getMonth() + 1}月 月度支出`;
 }
 
 function formatShortDate(date) {
@@ -2225,7 +2452,7 @@ function trendSeries(mode = state.trendMode) {
       const end = addDays(start, 1);
       return {
         label: formatShortDate(start),
-        title: `${start.getMonth() + 1}月${start.getDate()}日`,
+        title: formatContextualDate(start),
         amount: sumBetween(start, end),
         // 起止随序列一起带出去，明细格的「查看这段交易」要用它筛账本
         start,
@@ -2250,7 +2477,7 @@ function trendSeries(mode = state.trendMode) {
         // 跨了两个月，「第 N 周」是「哪个月的第 N 周」说不清，改用周起始日。
         // 完整区间在下方明细格和 tooltip 里给（title 字段），轴上只要能对上号。
         label: formatShortDate(cursor),
-        title: `${formatShortDate(cursor)}-${formatShortDate(endDate)}`,
+        title: customRangeLabel({ start: cursor, end: endDate }, { short: true }),
         amount: sumBetween(cursor, end),
         start: cursor,
         end,
@@ -2261,12 +2488,36 @@ function trendSeries(mode = state.trendMode) {
     return series;
   }
 
-  const yearStart = new Date(anchor.getFullYear(), 0, 1);
+  if (mode === "year") {
+    const endYear = anchor.getFullYear();
+    const startYear = Math.min(periodFloorYear(), endYear - 3);
+    const series = [];
+    for (let y = startYear; y <= endYear; y += 1) {
+      const start = new Date(y, 0, 1);
+      const end = new Date(y + 1, 0, 1);
+      series.push({
+        label: `${y}年`,
+        title: `${y}年`,
+        amount: sumBetween(start, end),
+        start,
+        end,
+        current: start <= today && today < end,
+      });
+    }
+    return series;
+  }
+
+  // 月度趋势采用滚动近 12 个月窗口，避免跨年到 1 月份时图上只剩孤零零一根柱子。
+  const endMonth = new Date(anchor.getFullYear(), anchor.getMonth(), 1);
+  const startMonth = addMonths(endMonth, -11);
+  const crossesYear = startMonth.getFullYear() !== endMonth.getFullYear();
   const series = [];
-  for (let cursor = yearStart; cursor <= anchor; cursor = addMonths(cursor, 1)) {
+  for (let index = 0; index < 12; index += 1) {
+    const cursor = addMonths(startMonth, index);
     const end = addMonths(cursor, 1);
+    const showYear = crossesYear && (index === 0 || cursor.getMonth() === 0);
     series.push({
-      label: `${cursor.getMonth() + 1}月`,
+      label: showYear ? `${String(cursor.getFullYear()).slice(-2)}/${cursor.getMonth() + 1}月` : `${cursor.getMonth() + 1}月`,
       title: `${cursor.getFullYear()}年${cursor.getMonth() + 1}月`,
       amount: sumBetween(cursor, end),
       start: cursor,
@@ -2284,6 +2535,10 @@ function currentBudgetSpend(mode = state.trendMode) {
     const start = startOfWeek(anchor);
     return sumBetween(start, addDays(start, 7));
   }
+  if (mode === "year") {
+    const start = new Date(anchor.getFullYear(), 0, 1);
+    return sumBetween(start, new Date(anchor.getFullYear() + 1, 0, 1));
+  }
   const start = new Date(anchor.getFullYear(), anchor.getMonth(), 1);
   return sumBetween(start, addMonths(start, 1));
 }
@@ -2295,23 +2550,23 @@ function remainingBudgetDays(mode = state.trendMode) {
     const end = addDays(startOfWeek(anchor), 7);
     return Math.max(1, Math.ceil((end - anchor) / 86400000));
   }
+  if (mode === "year") {
+    const end = new Date(anchor.getFullYear() + 1, 0, 1);
+    return Math.max(1, Math.ceil((end - anchor) / 86400000));
+  }
   const end = new Date(anchor.getFullYear(), anchor.getMonth() + 1, 1);
   return Math.max(1, Math.ceil((end - anchor) / 86400000));
 }
 
-/** 当前周期已过去的天数，用于「日均支出」。 */
-function elapsedDaysInPeriod(period = state.period) {
+/** 当前周期已过去的天数（历史已完结期即为该期完整天数），用于「日均支出」。 */
+function elapsedDaysInPeriod(period = state.period, offset = state.periodOffset) {
   const anchor = startOfDay(getAnchorDate());
-  if (period === "today") return 1;
-  if (period === "custom") {
-    const bounds = customBounds();
+  if (["custom", "week", "month", "year"].includes(period)) {
+    const bounds = activePeriodBounds(period, offset);
     if (!bounds) return 1;
-    // 区间可以选到未来，日均只能除以已经过完的天数。
     const end = Math.min(bounds.end.getTime(), addDays(anchor, 1).getTime());
     return Math.max(1, Math.round((end - bounds.start.getTime()) / 86400000));
   }
-  if (period === "week") return Math.max(1, Math.round((anchor - startOfWeek(anchor)) / 86400000) + 1);
-  if (period === "month") return Math.max(1, anchor.getDate());
   const dates = analysisTransactions()
     .map((tx) => parseDate(tx.paid_at))
     .filter((date) => !Number.isNaN(date.getTime()));
@@ -2321,12 +2576,10 @@ function elapsedDaysInPeriod(period = state.period) {
 }
 
 /**
- * 环比基准。今日不和「昨天一整天」比（口径不对等），
- * 而是和最近 7 天（不含今天）的日均比；周/月则比较上一周期的同期区间，
- * 避免当前周期尚未结束时拿累计值和完整周期硬比。
+ * 环比基准。当期（offset === 0）尚未结束时比较上一周期的同期区间；
+ * 步进到已完结历史周期（offset < 0）时，直接与紧邻的上一个完整自然周期对比。
  */
-function comparisonBaseline(period = state.period) {
-  const anchor = startOfDay(getAnchorDate());
+function comparisonBaseline(period = state.period, offset = state.periodOffset) {
   if (period === "custom") {
     // 自定义区间没有「上一个自然周期」，就和紧挨着的等长一段比，口径对等。
     const bounds = customBounds();
@@ -2337,32 +2590,63 @@ function comparisonBaseline(period = state.period) {
       value: sumBetween(addDays(bounds.start, -days), bounds.start),
     };
   }
-  if (period === "today") {
-    const total = sumBetween(addDays(anchor, -7), anchor);
-    return { label: "较 7 日均值", value: total / 7 };
-  }
   if (period === "week") {
-    const start = startOfWeek(anchor);
-    const elapsedDays = Math.max(1, Math.round((anchor - start) / 86400000) + 1);
-    const previousStart = addDays(start, -7);
+    const bounds = activePeriodBounds("week", offset);
+    if (!bounds) return null;
+    const previousStart = addDays(bounds.start, -7);
+    if (offset === 0) {
+      const elapsedDays = elapsedDaysInPeriod("week", 0);
+      return {
+        label: "较上周同期",
+        value: sumBetween(previousStart, addDays(previousStart, elapsedDays)),
+      };
+    }
     return {
-      label: "较上周同期",
-      value: sumBetween(previousStart, addDays(previousStart, elapsedDays)),
+      label: "较前一周",
+      value: sumBetween(previousStart, bounds.start),
     };
   }
   if (period === "month") {
-    const start = new Date(anchor.getFullYear(), anchor.getMonth(), 1);
-    const elapsedDays = Math.max(1, Math.round((anchor - start) / 86400000) + 1);
-    const previousStart = addMonths(start, -1);
-    const previousMonthDays = new Date(
-      previousStart.getFullYear(),
-      previousStart.getMonth() + 1,
-      0,
-    ).getDate();
-    const comparableDays = Math.min(elapsedDays, previousMonthDays);
+    const bounds = activePeriodBounds("month", offset);
+    if (!bounds) return null;
+    const previousStart = addMonths(bounds.start, -1);
+    if (offset === 0) {
+      const elapsedDays = elapsedDaysInPeriod("month", 0);
+      const previousMonthDays = new Date(
+        previousStart.getFullYear(),
+        previousStart.getMonth() + 1,
+        0,
+      ).getDate();
+      const comparableDays = Math.min(elapsedDays, previousMonthDays);
+      return {
+        label: "较上月同期",
+        value: sumBetween(previousStart, addDays(previousStart, comparableDays)),
+      };
+    }
+    const prevLabel = previousStart.getFullYear() === bounds.start.getFullYear()
+      ? `${previousStart.getMonth() + 1}月`
+      : `${previousStart.getFullYear()}年${previousStart.getMonth() + 1}月`;
     return {
-      label: "较上月同期",
-      value: sumBetween(previousStart, addDays(previousStart, comparableDays)),
+      label: `较${prevLabel}`,
+      value: sumBetween(previousStart, bounds.start),
+    };
+  }
+  if (period === "year") {
+    const bounds = activePeriodBounds("year", offset);
+    if (!bounds) return null;
+    const prevYear = bounds.start.getFullYear() - 1;
+    const previousStart = new Date(prevYear, 0, 1);
+    if (offset === 0) {
+      const elapsedDays = elapsedDaysInPeriod("year", 0);
+      const comparableDays = Math.min(elapsedDays, daysInYear(prevYear));
+      return {
+        label: "较去年同期",
+        value: sumBetween(previousStart, addDays(previousStart, comparableDays)),
+      };
+    }
+    return {
+      label: `较${prevYear}年`,
+      value: sumBetween(previousStart, bounds.start),
     };
   }
   return null;
@@ -2370,30 +2654,37 @@ function comparisonBaseline(period = state.period) {
 
 /**
  * 副标题只讲三件事：柱子覆盖哪段时间、红柱是什么意思、点一下会看到什么。
- * 虚线旁边已经写着预算额，这里不再复述。翻到过去时「近 7 天」不成立了，改报实际日期。
+ * 虚线旁边已经写着预算额，这里不再复述。翻到过去时「近 7 天」「近 12 个月」不成立了，改报实际日期。
  */
 function trendSpanText(mode = state.trendMode, series = state.activeTrendSeries) {
   const first = series[0];
   const last = series[series.length - 1];
+  if (mode === "year") {
+    if (!first || !last) return "历年账本";
+    return first.start.getFullYear() === last.start.getFullYear()
+      ? `${first.start.getFullYear()} 年`
+      : `${first.start.getFullYear()} 年 – ${last.start.getFullYear()} 年`;
+  }
   if (!state.trendWindowEnd || !first || !last) {
     if (mode === "day") return "近 7 天";
     if (mode === "week") return "上月初到本周";
-    return "今年 1 月到本月";
+    return "近 12 个月";
   }
-  if (mode === "day") return `${formatShortDate(first.start)} – ${formatShortDate(last.start)}`;
-  if (mode === "week") return `${formatShortDate(first.start)} – ${formatShortDate(addDays(last.end, -1))}`;
-  return `${first.start.getFullYear()} 年全年`;
+  if (mode === "day") return `${formatContextualDate(first.start, { short: true })} – ${formatContextualDate(last.start, { short: true })}`;
+  if (mode === "week") return `${formatContextualDate(first.start, { short: true })} – ${formatContextualDate(addDays(last.end, -1), { short: true })}`;
+  return `${first.start.getFullYear()}年${first.start.getMonth() + 1}月 – ${last.start.getFullYear()}年${last.start.getMonth() + 1}月`;
 }
 
 function trendSubtitle(mode = state.trendMode) {
   const span = trendSpanText(mode);
   if (mode === "day") return `${span}，每天花了多少，超日预算的标红。点击柱子看明细。`;
   if (mode === "week") return `${span}，每周花了多少，超周预算的标红。点击柱子看明细。`;
+  if (mode === "year") return `${span}，每年花了多少，超年预算参考的标红。点击柱子看年度月历。`;
   return `${span}，每月花了多少，超月预算的标红。点击柱子看明细。`;
 }
 
 function annotateTrendSeries(series, mode = state.trendMode) {
-  const budget = state.budgets[mode] || 0;
+  const budget = budgetAmountForMode(mode);
   const label = budgetLabel(mode);
   return series.map((item) => {
     const overBy = budget > 0 ? item.amount - budget : 0;
@@ -2422,10 +2713,10 @@ function trendChartSvg(series, mode) {
   // 下面多了一整块下钻区，图表让出一点高度，弹窗里不用滚就能看到两者。
   const height = 250;
   // 右侧留一条槽放预算标签：放在图里的话，最右那根（通常就是当前期）的柱顶金额会和它叠在一起。
-  const padding = { top: 26, right: 62, bottom: 34, left: 56 };
+  const padding = { top: 26, right: 68, bottom: 34, left: 56 };
   const chartWidth = width - padding.left - padding.right;
   const chartHeight = height - padding.top - padding.bottom;
-  const budget = state.budgets[mode] || 0;
+  const budget = budgetAmountForMode(mode);
   const rawMax = Math.max(...series.map((item) => item.amount), budget, 1);
   // 留出柱顶金额标签的位置
   const topValue = niceCeil(rawMax * 1.15);
@@ -2526,7 +2817,10 @@ function setTrendSelection(index, { keepDay = false } = {}) {
   const toggled = index === null || index === state.trendSelected ? null : index;
   const next = toggled === null ? fallback : toggled;
   state.trendSelected = next;
-  if (!keepDay) state.trendDayKey = null;
+  if (!keepDay) {
+    state.trendDayKey = null;
+    state.trendMonthKey = null;
+  }
 
   const atDefault = next === null || next === fallback;
   const chart = $("trendChart");
@@ -2551,6 +2845,10 @@ function trendPeriodOf(date, mode = state.trendMode) {
     const start = startOfWeek(day);
     return { start, end: addDays(start, 7) };
   }
+  if (mode === "year") {
+    const start = new Date(day.getFullYear(), 0, 1);
+    return { start, end: new Date(day.getFullYear() + 1, 0, 1) };
+  }
   const start = new Date(day.getFullYear(), day.getMonth(), 1);
   return { start, end: addMonths(start, 1) };
 }
@@ -2558,6 +2856,7 @@ function trendPeriodOf(date, mode = state.trendMode) {
 function shiftTrendStart(start, mode, step) {
   if (mode === "day") return addDays(start, step);
   if (mode === "week") return addDays(start, 7 * step);
+  if (mode === "year") return new Date(start.getFullYear() + step, 0, 1);
   return addMonths(start, step);
 }
 
@@ -2572,12 +2871,12 @@ function earliestTrendDate() {
   return earliest ? startOfDay(earliest) : null;
 }
 
-/** 上界是当前期（未来没有账），下界是最早一笔交易所在的那一期。 */
+/** 上界是当前期（未来没有账），下界是最早一笔交易所在年（至少允许回看上一年）。 */
 function trendCanShift(item, step, mode = state.trendMode) {
   const target = shiftTrendStart(item.start, mode, step);
   if (step > 0) return target <= startOfDay(getAnchorDate());
-  const earliest = earliestTrendDate();
-  return Boolean(earliest) && trendPeriodOf(target, mode).end > earliest;
+  const floor = new Date(periodFloorYear(), 0, 1);
+  return trendPeriodOf(target, mode).end > floor;
 }
 
 function rebuildTrendSeries() {
@@ -2600,8 +2899,9 @@ function shiftTrendPeriod(step) {
     const today = startOfDay(getAnchorDate());
     const targetLastDay = addDays(trendPeriodOf(target, mode).end, -1);
     let end;
-    if (mode === "month") end = new Date(target.getFullYear(), 11, 31);
-    else if (step < 0) end = targetLastDay;
+    if (step < 0) end = targetLastDay;
+    else if (mode === "month") end = addDays(addMonths(target, 12), -1);
+    else if (mode === "year") end = new Date(target.getFullYear() + 3, 11, 31);
     else end = mode === "day" ? addDays(target, 6) : addDays(targetLastDay, 28);
     state.trendWindowEnd = end >= today ? null : end;
     rebuildTrendSeries();
@@ -2618,13 +2918,13 @@ function resetTrendToCurrent() {
   renderTrendModal();
 }
 
-/* ---- 下钻区：月 → 消费日历，周 → 七天，日 → 当天流水 ---- */
+/* ---- 下钻区：年 → 12 个月，月 → 消费日历，周 → 七天，日 → 当天流水 ---- */
 
 const TREND_WEEKDAY_NAMES = ["日", "一", "二", "三", "四", "五", "六"];
-const TREND_DETAIL_TITLE = { day: "当日交易", week: "一周消费", month: "消费日历" };
-const TREND_RESET_LABEL = { day: "回到今天", week: "回到本周", month: "回到本月" };
-const TREND_PREV_LABEL = { day: "前一天", week: "上一周", month: "上个月" };
-const TREND_NEXT_LABEL = { day: "后一天", week: "下一周", month: "下个月" };
+const TREND_DETAIL_TITLE = { day: "当日交易", week: "一周消费", month: "消费日历", year: "年度月历" };
+const TREND_RESET_LABEL = { day: "回到今天", week: "回到本周", month: "回到本月", year: "回到今年" };
+const TREND_PREV_LABEL = { day: "前一天", week: "上一周", month: "上个月", year: "上一年" };
+const TREND_NEXT_LABEL = { day: "后一天", week: "下一周", month: "下个月", year: "下一年" };
 const TREND_CHEVRON_LEFT = ph("caret-left");
 const TREND_CHEVRON_RIGHT = ph("caret-right");
 const TREND_ARROW_RIGHT = ph("arrow-right");
@@ -2641,8 +2941,9 @@ function trendPeriodName(item, mode = state.trendMode) {
   if (mode === "day") return trendDayTitle(item.start);
   if (mode === "week") {
     const last = addDays(item.end, -1);
-    return `${yearPrefix(item.start)}${item.start.getMonth() + 1}月${item.start.getDate()}日 – ${last.getMonth() + 1}月${last.getDate()}日`;
+    return customRangeLabel({ start: item.start, end: last });
   }
+  if (mode === "year") return `${item.start.getFullYear()}年`;
   return `${item.start.getFullYear()}年${item.start.getMonth() + 1}月`;
 }
 
@@ -2735,9 +3036,10 @@ function trendPagerHtml(item, mode) {
 }
 
 function trendKpisHtml(stats, mode) {
+  const spendTitle = mode === "week" ? "当周净支出" : mode === "year" ? "全年净支出" : "当月净支出";
   return `
     <dl class="trend-kpis">
-      <div><dt>${mode === "week" ? "当周净支出" : "当月净支出"}</dt><dd>${escapeHtml(formatMoney(stats.total))}</dd></div>
+      <div><dt>${spendTitle}</dt><dd>${escapeHtml(formatMoney(stats.total))}</dd></div>
       <div><dt>日均净支出</dt><dd>${escapeHtml(formatMoney(stats.average))}</dd></div>
       <div><dt>交易记录</dt><dd>${stats.count}<small> 笔</small></dd></div>
     </dl>
@@ -2755,7 +3057,14 @@ function trendComparisonHtml(item, stats, mode) {
   if (item.current) previousEnd = new Date(Math.min(previousEnd.getTime(), addDays(previousStart, stats.elapsedDays).getTime()));
   const previous = transactionsBetween(previousStart, previousEnd);
   if (!previous.length) return "";
-  const label = `较${mode === "week" ? "上一周" : `${previousStart.getMonth() + 1}月`}${item.current ? "同期" : ""}`;
+  const prevUnitName = mode === "week"
+    ? "上一周"
+    : mode === "year"
+      ? `${previousStart.getFullYear()}年`
+      : previousStart.getFullYear() === item.start.getFullYear()
+        ? `${previousStart.getMonth() + 1}月`
+        : `${previousStart.getFullYear()}年${previousStart.getMonth() + 1}月`;
+  const label = `较${prevUnitName}${item.current ? "同期" : ""}`;
   const diff = stats.total - sum(previous);
   if (Math.abs(diff) < 0.005) return `<p class="trend-compare is-flat">${label}持平</p>`;
   const less = diff < 0;
@@ -2896,6 +3205,167 @@ function trendWeekStripHtml(item, stats) {
   `;
 }
 
+function monthKeyFromParts(year, monthIndex) {
+  return `${year}-${String(monthIndex + 1).padStart(2, "0")}`;
+}
+
+function monthInTrendYear(monthKey, item) {
+  if (!monthKey || !item) return false;
+  const [y, m] = String(monthKey).split("-").map(Number);
+  return y === item.start.getFullYear() && m >= 1 && m <= 12;
+}
+
+function trendYearMonthMap(item, stats) {
+  const year = item.start.getFullYear();
+  const months = new Map();
+  stats.transactions.forEach((tx) => {
+    const d = parseDate(tx.paid_at);
+    if (Number.isNaN(d.getTime()) || d.getFullYear() !== year) return;
+    const key = monthKeyFromParts(year, d.getMonth());
+    const entry = months.get(key) || { amount: 0, count: 0, monthIndex: d.getMonth() };
+    entry.amount += normalizeAmount(tx);
+    entry.count += 1;
+    months.set(key, entry);
+  });
+  return months;
+}
+
+function defaultTrendMonthKey(item, stats) {
+  const today = startOfDay(getAnchorDate());
+  const year = item.start.getFullYear();
+  if (today.getFullYear() === year) return monthKeyFromParts(year, today.getMonth());
+  const monthMap = trendYearMonthMap(item, stats);
+  const keys = [...monthMap.keys()].sort();
+  return keys.length ? keys[keys.length - 1] : monthKeyFromParts(year, 11);
+}
+
+function trendMonthLevel(entry) {
+  if (!entry || !(entry.count > 0)) return "none";
+  const budget = Number(state.budgets?.month) || 0;
+  if (budget > 0 && entry.amount > budget) return "over";
+  if (budget > 0 && entry.amount > budget * 0.6) return "mid";
+  return "low";
+}
+
+function trendYearMonthsHtml(item, stats) {
+  const today = startOfDay(getAnchorDate());
+  const thisMonthStart = new Date(today.getFullYear(), today.getMonth(), 1);
+  const year = item.start.getFullYear();
+  const monthMap = trendYearMonthMap(item, stats);
+  let peakKey = null;
+  monthMap.forEach((entry, key) => {
+    if (entry.amount > 0 && (!peakKey || entry.amount > monthMap.get(peakKey).amount)) peakKey = key;
+  });
+
+  const cells = Array.from({ length: 12 }, (_, monthIndex) => {
+    const monthStart = new Date(year, monthIndex, 1);
+    const key = monthKeyFromParts(year, monthIndex);
+    const entry = monthMap.get(key);
+    const selected = key === state.trendMonthKey;
+    const isCurrentMonth = monthStart.getTime() === thisMonthStart.getTime();
+    const isFuture = monthStart > thisMonthStart;
+    const classes = ["trend-year-month"];
+    if (selected) classes.push("is-selected");
+    if (isCurrentMonth) classes.push("is-current");
+    const label = `${year}年${monthIndex + 1}月，${entry ? `${formatMoney(entry.amount)}，${entry.count} 笔` : "没有记录"}`;
+    return `
+      <button
+        class="${classes.join(" ")}"
+        type="button"
+        data-trend-month="${key}"
+        data-level="${trendMonthLevel(entry)}"
+        aria-pressed="${selected ? "true" : "false"}"
+        tabindex="${selected ? 0 : -1}"
+        aria-label="${escapeHtml(label)}${key === peakKey ? "，全年最高" : ""}"
+        ${isFuture ? "disabled" : ""}
+      >
+        <span class="trend-year-month-head">
+          <span class="trend-year-month-name">${monthIndex + 1}月</span>
+          ${key === peakKey ? `<em class="trend-cal-peak">最高</em>` : ""}
+        </span>
+        <strong class="trend-year-month-amount num">${entry ? escapeHtml(formatMoneyShort(entry.amount)) : "–"}</strong>
+        <small class="trend-year-month-count">${entry ? `${entry.count} 笔` : "无记录"}</small>
+      </button>
+    `;
+  }).join("");
+
+  const monthBudget = Number(state.budgets?.month) || 0;
+  return `
+    <div class="trend-year">
+      <div class="trend-year-grid" role="group" aria-label="${year}年各月支出，方向键切换月份">${cells}</div>
+      <div class="trend-cal-legend">
+        ${monthBudget > 0 ? `
+          <span class="trend-cal-budget">月预算 <strong>${escapeHtml(formatMoneyShort(monthBudget))}</strong></span>
+          <span data-level="none"><i aria-hidden="true"></i>无记录</span>
+          <span data-level="low"><i aria-hidden="true"></i>预算内</span>
+          <span data-level="over"><i aria-hidden="true"></i>&gt; ${escapeHtml(formatMoneyShort(monthBudget))} 超预算</span>
+        ` : `<span data-level="none"><i aria-hidden="true"></i>无记录</span>`}
+        <span class="trend-cal-hint">点月份看当月去向</span>
+      </div>
+    </div>
+  `;
+}
+
+function trendMonthSideDetailHtml(item, stats) {
+  const [year, monthNum] = String(state.trendMonthKey || `${item.start.getFullYear()}-01`).split("-").map(Number);
+  const monthStart = new Date(year, monthNum - 1, 1);
+  const monthEnd = addMonths(monthStart, 1);
+  const monthTxs = stats.transactions.filter((tx) => {
+    const d = parseDate(tx.paid_at);
+    return !Number.isNaN(d.getTime()) && d >= monthStart && d < monthEnd;
+  });
+  const monthTotal = sum(monthTxs);
+  const spending = monthTxs.filter((tx) => tx.direction !== "inflow");
+  const entries = Object.entries(groupByCategory(spending)).sort((a, b) => b[1].amount - a[1].amount);
+  const categoryTotal = entries.reduce((acc, [, value]) => acc + value.amount, 0);
+  const share = monthTotal > 0 && stats.total > 0 ? (monthTotal / stats.total) * 100 : null;
+  const top = largest(spending);
+
+  return `
+    <header class="trend-side-head">
+      <h3>当月明细</h3>
+      ${monthTxs.length ? `<span>${monthTxs.length} 笔</span>` : ""}
+    </header>
+    <p class="trend-side-date">${year}年${monthNum}月</p>
+    <div class="trend-side-figure">
+      <strong>${escapeHtml(formatMoney(monthTotal))}</strong>
+      <small>当月净支出</small>
+    </div>
+    ${entries.length && categoryTotal > 0 ? `
+      <ul class="trend-category-list">
+        ${entries.slice(0, 5).map(([category, value]) => {
+          const catShare = (value.amount / categoryTotal) * 100;
+          const color = categoryColor(category);
+          return `
+            <li class="trend-category-row">
+              <span class="trend-category-name"><span class="legend-dot" style="--seg-color:${color}" aria-hidden="true"></span>${escapeHtml(categoryLabel(category))}</span>
+              <strong>${escapeHtml(formatMoney(value.amount))}</strong>
+              <small>${value.count} 笔 · ${catShare.toFixed(1)}%</small>
+              <div class="category-track" aria-hidden="true"><span style="--category-ratio:${(clamp(catShare, 0, 100) / 100).toFixed(4)};--seg-color:${color}"></span></div>
+            </li>
+          `;
+        }).join("")}
+      </ul>
+    ` : `<p class="trend-side-empty">这个月没有支出记录。</p>`}
+    ${share === null ? "" : `
+      <p class="trend-side-share">
+        <span>占全年支出</span>
+        <strong>${share.toFixed(1)}%</strong>
+      </p>
+    `}
+    ${top && positiveSpend(top) > 0 ? `
+      <button class="trend-side-largest" type="button" ${top.transaction_uid ? `data-transaction-uid="${escapeHtml(top.transaction_uid)}"` : "disabled"}>
+        <span>最大单笔</span>
+        <small>${escapeHtml(top.merchant || top.product || "未知商户")}</small>
+        <strong>${escapeHtml(formatMoney(top.amount))}</strong>
+      </button>
+    ` : ""}
+    ${monthTxs.length ? `
+      <button class="trend-detail-jump is-compact" type="button" data-trend-jump="month">到账本里看这个月${TREND_ARROW_RIGHT}</button>
+    ` : ""}
+  `;
+}
+
 function trendDayListHtml(stats) {
   const transactions = stats.transactions.slice().sort(byPaidAtDesc);
   if (!transactions.length) {
@@ -2916,10 +3386,14 @@ function trendDetailHtml(item, stats) {
       </p>
       ${trendDayListHtml(stats)}
     `;
+  } else if (mode === "year") {
+    body = `${trendKpisHtml(stats, mode)}${trendYearMonthsHtml(item, stats)}`;
   } else {
     body = `${trendKpisHtml(stats, mode)}${mode === "month" ? trendMonthCalendarHtml(item, stats) : trendWeekStripHtml(item, stats)}`;
   }
-  const jumpText = mode === "day" ? "到账本里看这一天" : `查看这${mode === "week" ? "一周" : "个月"}全部 ${stats.count} 笔交易`;
+  const jumpText = mode === "day"
+    ? "到账本里看这一天"
+    : `查看这${mode === "week" ? "一周" : mode === "year" ? "一年" : "个月"}全部 ${stats.count} 笔交易`;
   return `
     <header class="trend-detail-head">
       <h3 class="trend-detail-title">${TREND_DETAIL_TITLE[mode]}</h3>
@@ -3017,15 +3491,21 @@ function renderTrendDrilldown() {
   }
   const stats = trendPeriodStats(item);
   const mode = state.trendMode;
-  if (mode !== "day" && !dayInTrendItem(state.trendDayKey, item)) state.trendDayKey = defaultTrendDayKey(item, stats);
+  if (mode === "year") {
+    if (!monthInTrendYear(state.trendMonthKey, item)) state.trendMonthKey = defaultTrendMonthKey(item, stats);
+  } else if (mode !== "day" && !dayInTrendItem(state.trendDayKey, item)) {
+    state.trendDayKey = defaultTrendDayKey(item, stats);
+  }
   detail.innerHTML = trendDetailHtml(item, stats);
-  side.innerHTML = mode === "day" ? trendCategoryBreakdownHtml(stats) : trendDayDetailHtml(stats, mode);
+  if (mode === "day") side.innerHTML = trendCategoryBreakdownHtml(stats);
+  else if (mode === "year") side.innerHTML = trendMonthSideDetailHtml(item, stats);
+  else side.innerHTML = trendDayDetailHtml(stats, mode);
 }
 
 /** 选日只换右栏，下钻区就地改选中态——整块重画会把键盘焦点弄丢。 */
 function selectTrendDay(key) {
   const item = selectedTrendItem();
-  if (!item || state.trendMode === "day" || !dayInTrendItem(key, item)) return;
+  if (!item || state.trendMode === "day" || state.trendMode === "year" || !dayInTrendItem(key, item)) return;
   if (dateFromKey(key) > startOfDay(getAnchorDate())) return;
   state.trendDayKey = key;
   $("trendDetail").querySelectorAll("[data-trend-day]").forEach((node) => {
@@ -3035,6 +3515,22 @@ function selectTrendDay(key) {
     node.tabIndex = active ? 0 : -1;
   });
   $("trendSidePanel").innerHTML = trendDayDetailHtml(trendPeriodStats(item), state.trendMode);
+}
+
+function selectTrendMonth(monthKey) {
+  const item = selectedTrendItem();
+  if (!item || state.trendMode !== "year" || !monthInTrendYear(monthKey, item)) return;
+  const [y, m] = String(monthKey).split("-").map(Number);
+  const today = startOfDay(getAnchorDate());
+  if (new Date(y, m - 1, 1) > new Date(today.getFullYear(), today.getMonth(), 1)) return;
+  state.trendMonthKey = monthKey;
+  $("trendDetail").querySelectorAll("[data-trend-month]").forEach((node) => {
+    const active = node.dataset.trendMonth === monthKey;
+    node.classList.toggle("is-selected", active);
+    node.setAttribute("aria-pressed", active ? "true" : "false");
+    node.tabIndex = active ? 0 : -1;
+  });
+  $("trendSidePanel").innerHTML = trendMonthSideDetailHtml(item, trendPeriodStats(item));
 }
 
 /**
@@ -3049,13 +3545,19 @@ function revealTrendSidePanel() {
   panel.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "nearest" });
 }
 
-/** 下钻区和右栏里的「去账本」：period = 选中的这一期，day = 右栏那一天。 */
+/** 下钻区和右栏里的「去账本」：period = 选中的这一期，day = 右栏那一天，month = 年度右栏那一个月。 */
 function jumpFromTrend(kind) {
   const item = selectedTrendItem();
   if (!item) return;
-  if (kind === "day" && state.trendMode !== "day" && state.trendDayKey) {
+  if (kind === "day" && state.trendMode !== "day" && state.trendMode !== "year" && state.trendDayKey) {
     const start = dateFromKey(state.trendDayKey);
     jumpToTrendPeriod({ start, end: addDays(start, 1) });
+    return;
+  }
+  if (kind === "month" && state.trendMode === "year" && state.trendMonthKey) {
+    const [y, m] = String(state.trendMonthKey).split("-").map(Number);
+    const start = new Date(y, m - 1, 1);
+    jumpToTrendPeriod({ start, end: addMonths(start, 1) });
     return;
   }
   jumpToTrendPeriod(item);
@@ -3080,12 +3582,14 @@ function swapText(node, text) {
 function trendSpendLabel(mode = state.trendMode) {
   if (mode === "day") return "当日支出";
   if (mode === "week") return "当周支出";
+  if (mode === "year") return "全年支出";
   return "当月支出";
 }
 
 function trendScopeText(mode = state.trendMode) {
   if (mode === "day") return "今日";
   if (mode === "week") return "本周";
+  if (mode === "year") return "今年";
   return "本月";
 }
 
@@ -3103,7 +3607,7 @@ function trendScopeText(mode = state.trendMode) {
  */
 function renderTrendBudgetPanel() {
   const mode = state.trendMode;
-  const budget = state.budgets[mode] || 0;
+  const budget = budgetAmountForMode(mode);
   const index = state.trendSelected;
   const item = index === null ? null : state.activeTrendSeries[index] || null;
   // 停在当前那一期 = 默认态，它同时也是唯一还在进行中的那一期；
@@ -3150,15 +3654,19 @@ function renderTrendBudgetPanel() {
  * 数据刷新（证据抽屉里改了一笔、同步完成）走 preserveSelection：在弹窗里校正完一笔交易，
  * 人还该停在刚才看的那一期、那一天，而不是被弹回本月。
  */
-function renderTrendModal({ preserveSelection = false } = {}) {
+function renderTrendModal({ preserveSelection = false, keepWindow = false, targetStart = null } = {}) {
   const mode = state.trendMode;
   const previous = preserveSelection ? selectedTrendItem() : null;
-  if (!preserveSelection) state.trendWindowEnd = null;
+  if (!preserveSelection && !keepWindow) state.trendWindowEnd = null;
   rebuildTrendSeries();
 
-  const index = previous ? trendIndexOf(previous.start) : -1;
+  const index = previous
+    ? trendIndexOf(previous.start)
+    : targetStart
+      ? trendIndexOf(targetStart)
+      : -1;
   state.trendSelected = null;
-  setTrendSelection(index >= 0 ? index : null, { keepDay: index >= 0 });
+  setTrendSelection(index >= 0 ? index : null, { keepDay: Boolean(previous) && index >= 0 });
 
   document.querySelectorAll("[data-trend-mode]").forEach((button) => {
     const active = button.dataset.trendMode === mode;
@@ -3790,7 +4298,12 @@ function openModal(id, options = {}) {
   modal.hidden = false;
   fitOverlayViewport();
   syncModalPageLock();
-  if (id === "trendModal") renderTrendModal();
+  if (id === "trendModal") {
+    renderTrendModal({
+      keepWindow: Boolean(options.keepTrendWindow),
+      targetStart: options.trendTargetStart || null,
+    });
+  }
   if (id === "budgetModal") renderBudgetForm();
   if (id === "accountModal") renderAccountModal();
   if (id === "captureModal") loadCaptureModal();
@@ -4396,8 +4909,9 @@ function renderMetrics() {
   renderDelta(selectedSpend);
 
   // #coreNarrative 归 renderDecisionFeed 管：它要念出实际选中的那几条结论。
-  // 「今日」时日均就等于头图那个数字，换成笔均，避免同一个值出现两次。
-  const perTransaction = state.period === "today";
+  // 自定义只选 1 天时，日均就等于头图总金额，换成笔均避免同一个数出现两次。
+  const perTransaction =
+    state.period === "custom" && Boolean(state.customRange && sameDay(state.customRange.start, state.customRange.end));
   $("avgSpendLabel").textContent = perTransaction ? "笔均支出" : "日均支出";
   $("avgDailySpend").textContent = selected.length
     ? formatMoney(perTransaction ? selectedSpend / selected.length : selectedSpend / elapsedDaysInPeriod())
@@ -4469,28 +4983,33 @@ function renderHeroBudget() {
     meter.setAttribute("aria-valuenow", "0");
     meter.dataset.level = "ok";
     foot.textContent = state.period === "custom"
-      ? "自定义区间没有对应的预算周期，切回今日／本周／本月看进度。"
+      ? "自定义区间没有对应的预算周期，切回周／月／年可查看预算进度。"
       : "「全部」是历史累计，没有对应的预算周期。";
     return;
   }
 
-  const budget = state.budgets[key] || 0;
+  const isYear = key === "year";
+  const ongoing = state.periodOffset === 0;
+  const budget = budgetAmountForMode(key);
   const spend = sum(scopedTransactions(state.period));
   const usage = budget > 0 ? Math.round((spend / budget) * 100) : 0;
   const remaining = budget - spend;
 
   label.textContent = budgetLabel(key);
-  value.textContent = `${formatMoney(spend)} / ${formatMoney(budget)}`;
+  value.textContent = budget > 0 ? `${formatMoney(spend)} / ${formatMoney(budget)}` : "--";
   fill.style.setProperty("--meter-ratio", String(clamp(usage, 0, 100) / 100));
   meter.setAttribute("aria-valuenow", String(clamp(usage, 0, 100)));
   meter.setAttribute("aria-valuetext", `已用 ${usage}%`);
   meter.dataset.level = usage > 100 ? "over" : usage >= 80 ? "warn" : "ok";
 
+  const yearNote = isYear ? "（按月预算 × 12 折算）" : "";
   foot.innerHTML = budget > 0
     ? remaining >= 0
-      ? `已用 <b>${usage}%</b>，还剩 <b>${escapeHtml(formatMoney(remaining))}</b>。`
-      : `已超 <b>${escapeHtml(formatMoney(Math.abs(remaining)))}</b>，占预算 <b>${usage}%</b>。`
-    : "还没设预算，去「预算」里填一个数就能看到进度。";
+      ? `已用 <b>${usage}%</b>，${ongoing ? "还剩" : "结余"} <b>${escapeHtml(formatMoney(remaining))}</b>${yearNote}。`
+      : `已超 <b>${escapeHtml(formatMoney(Math.abs(remaining)))}</b>，占${isYear ? "年参考" : ""}预算 <b>${usage}%</b>。`
+    : isYear
+      ? "设置月预算后，这里会自动按 × 12 折算年度预算参考。"
+      : "还没设预算，去「预算」里填一个数就能看到进度。";
 }
 
 function renderHeroSpark() {
@@ -4913,15 +5432,12 @@ function renderComposition() {
 }
 
 /** 周期的完整天数，用于把「已花的钱」按节奏推到周期末。 */
-function periodTotalDays(period = state.period) {
-  const anchor = startOfDay(getAnchorDate());
-  if (period === "custom") {
-    const bounds = customBounds();
+function periodTotalDays(period = state.period, offset = state.periodOffset) {
+  if (["custom", "week", "month", "year"].includes(period)) {
+    const bounds = activePeriodBounds(period, offset);
     return bounds ? Math.max(1, Math.round((bounds.end - bounds.start) / 86400000)) : 1;
   }
-  if (period === "week") return 7;
-  if (period === "month") return new Date(anchor.getFullYear(), anchor.getMonth() + 1, 0).getDate();
-  return elapsedDaysInPeriod(period);
+  return elapsedDaysInPeriod(period, offset);
 }
 
 function shortChineseDate(date) {
@@ -4932,14 +5448,14 @@ function shortChineseDate(date) {
  * 「全部」这个周期词直接塞进句子里不通顺（"全部出现了 12 次"、"占了全部的 24%"），
  * 所以按用途分两套说法：when 用于时间状语，scope 用于「占某某支出」。
  */
-function periodPhrase(kind, period = state.period) {
+function periodPhrase(kind, period = state.period, offset = state.periodOffset) {
   if (period === "custom") {
     const label = customRangeLabel(state.customRange, { short: true });
     return kind === "scope" ? `${label} 支出` : label;
   }
-  const isAll = !["today", "week", "month"].includes(period);
-  if (kind === "scope") return isAll ? "全部支出" : `${periodLabel(period)}支出`;
-  return isAll ? "累计" : periodLabel(period);
+  const isAll = !["week", "month", "year"].includes(period);
+  if (kind === "scope") return isAll ? "全部支出" : `${periodLabel(period, offset)}支出`;
+  return isAll ? "累计" : periodLabel(period, offset);
 }
 
 /**
@@ -5019,11 +5535,15 @@ function buildDecisionCandidates() {
     });
   }
 
-  // — 预算推演：首屏给的是「已用多少」，这里给的是「照这样下去会怎样」 —
+  // — 预算推演：只对正在进行中的当期（offset === 0）做期末推演，已完结历史期不推演 —
   const budgetKey = budgetKeyForPeriod();
-  const budget = budgetKey ? state.budgets[budgetKey] || 0 : 0;
-  if (budget > 0 && selectedSpend > 0 && ["week", "month"].includes(state.period)) {
-    const elapsed = elapsedDaysInPeriod();
+  const budget = budgetKey ? budgetAmountForMode(budgetKey) : 0;
+  const elapsedForForecast = elapsedDaysInPeriod();
+  const canForecastPeriod =
+    state.periodOffset === 0
+    && (["week", "month"].includes(state.period) || (state.period === "year" && elapsedForForecast >= 20));
+  if (budget > 0 && selectedSpend > 0 && canForecastPeriod) {
+    const elapsed = elapsedForForecast;
     const totalDays = periodTotalDays();
     const daily = selectedSpend / elapsed;
     const projected = daily * totalDays;
@@ -5054,28 +5574,27 @@ function buildDecisionCandidates() {
   }
 
   // — 单日峰值：哪天花得反常，只有按天聚合才看得出来 —
-  if (state.period !== "today") {
-    const days = Object.values(groupByDay(selected)).sort((a, b) => b.amount - a.amount);
-    const peak = days[0];
-    // 均值只按「有消费的天」算，否则周末不花钱会把基准压低，天天都成峰值。
-    const activeAverage = days.length ? selectedSpend / days.length : 0;
-    if (days.length >= 3 && peak && peak.amount > 0 && peak.amount >= activeAverage * 1.8) {
-      candidates.push({
-        weight: 64,
-        type: "单日峰值",
-        tone: "normal",
-        title: `${shortChineseDate(peak.date)}一天就花了 ${formatMoney(peak.amount)}`,
-        copy: `当天 ${peak.count} 笔，是有消费那几天平均值的 ${(peak.amount / activeAverage).toFixed(1)} 倍。`,
-        actions: [
-          { kind: "trend", text: "打开趋势图", mode: "day" },
-          {
-            kind: "ask",
-            text: "问那天怎么了",
-            question: `${shortChineseDate(peak.date)}这一天我花了 ${formatMoney(peak.amount)}、共 ${peak.count} 笔，明显高于平时。帮我看看那天的钱具体花在哪，是一次性支出还是有异常。`,
-          },
-        ],
-      });
-    }
+  const days = Object.values(groupByDay(selected)).sort((a, b) => b.amount - a.amount);
+  const peak = days[0];
+  // 均值只按「有消费的天」算，否则周末不花钱会把基准压低，天天都成峰值。
+  const activeAverage = days.length ? selectedSpend / days.length : 0;
+  if (days.length >= 3 && peak && peak.amount > 0 && peak.amount >= activeAverage * 1.8) {
+    const peakDateText = formatContextualDate(peak.date);
+    candidates.push({
+      weight: 64,
+      type: "单日峰值",
+      tone: "normal",
+      title: `${peakDateText}一天就花了 ${formatMoney(peak.amount)}`,
+      copy: `当天 ${peak.count} 笔，是有消费那几天平均值的 ${(peak.amount / activeAverage).toFixed(1)} 倍。`,
+      actions: [
+        { kind: "trend", text: "打开趋势图", mode: "day" },
+        {
+          kind: "ask",
+          text: "问那天怎么了",
+          question: `${peakDateText}这一天我花了 ${formatMoney(peak.amount)}、共 ${peak.count} 笔，明显高于平时。帮我看看那天的钱具体花在哪，是一次性支出还是有异常。`,
+        },
+      ],
+    });
   }
 
   // — 待核实：解析不确定的账，越早核对越省事 —
@@ -5276,7 +5795,35 @@ function focusLedger({ category = "all", merchant = "" } = {}) {
 function jumpToTrendPeriod(range) {
   if (!range?.start || !range?.end) return;
   closeModal("trendModal");
-  applyCustomRange({ start: range.start, end: addDays(range.end, -1) }, { scrollToLedger: true });
+  const start = startOfDay(range.start);
+  const end = startOfDay(range.end);
+  const today = startOfDay(getAnchorDate());
+
+  // 若恰是完整的自然年、自然月或自然周，直接切回对应自然周期与步进偏移，保留预算与环比语义。
+  if (
+    start.getMonth() === 0
+    && start.getDate() === 1
+    && end.getMonth() === 0
+    && end.getDate() === 1
+    && end.getFullYear() === start.getFullYear() + 1
+  ) {
+    jumpToNaturalPeriod("year", start.getFullYear() - today.getFullYear(), { scrollToLedger: true });
+    return;
+  }
+  if (start.getDate() === 1 && end.getTime() === addMonths(start, 1).getTime()) {
+    const offset = (start.getFullYear() - today.getFullYear()) * 12 + (start.getMonth() - today.getMonth());
+    jumpToNaturalPeriod("month", offset, { scrollToLedger: true });
+    return;
+  }
+  if (
+    start.getTime() === startOfWeek(start).getTime()
+    && Math.round((end - start) / 86400000) === 7
+  ) {
+    const offset = Math.round((start - startOfWeek(today)) / (7 * 86400000));
+    jumpToNaturalPeriod("week", offset, { scrollToLedger: true });
+    return;
+  }
+  applyCustomRange({ start, end: addDays(end, -1) }, { scrollToLedger: true });
 }
 
 /** 从分析卡片直接追问：先把对话滚进视野，再把问题发出去。 */
@@ -6560,6 +7107,26 @@ async function askCfoAgent(question, history, { scoped = true, voiceEntry = fals
   // 不跟随顶栏时段时按「全部」发：服务端注入的就是整本账的汇总，
   // 时间范围完全交给问题文字，模型不会再被一个没人要求的「本周」带偏。
   const period = scoped ? state.period : "all";
+  const isHistoricalNatural =
+    scoped && ["week", "month", "year"].includes(period) && state.periodOffset < 0;
+  const requestPeriod = isHistoricalNatural ? "custom" : period;
+  let rangePayload = {};
+  if (period === "custom" && state.customRange) {
+    rangePayload = {
+      start_date: dateKey(state.customRange.start),
+      end_date: dateKey(state.customRange.end),
+    };
+  } else if (isHistoricalNatural) {
+    const bounds = activePeriodBounds(period, state.periodOffset);
+    const info = naturalPeriodText(period, state.periodOffset);
+    if (bounds) {
+      rangePayload = {
+        start_date: dateKey(bounds.start),
+        end_date: dateKey(addDays(bounds.end, -1)),
+        period_label: info.serverLabel,
+      };
+    }
+  }
   const response = await fetch("./api/chat", {
     method: "POST",
     headers: {
@@ -6567,10 +7134,8 @@ async function askCfoAgent(question, history, { scoped = true, voiceEntry = fals
     },
     body: JSON.stringify({
       message: question,
-      period,
-      ...(period === "custom" && state.customRange
-        ? { start_date: dateKey(state.customRange.start), end_date: dateKey(state.customRange.end) }
-        : {}),
+      period: requestPeriod,
+      ...rangePayload,
       history,
       budgets: state.budgets,
       voice_entry: voiceEntry,
@@ -8192,6 +8757,7 @@ async function refreshPendingClassifications(maxAttempts = 10) {
 }
 
 function renderAll() {
+  syncPeriodButtons();
   // 快捷提问的文案吃当前作用域：「试试问」要按新数据重抽，「我的」里跟随时段的那些
   // 也要换时间状语。（旧的 AI 推荐挂在 boot 上，同步完邮件不刷新页面就不会更新。）
   renderPromptRail();
@@ -8258,24 +8824,24 @@ function wireScrollSpy() {
   requestUpdate();
 }
 
-/* ------------------------------- 周期控件 ------------------------------- */
+/* ------------------------------- 周期控件（静框动核时间舱） ------------------------------- */
 
 function periodButtons() {
-  return Array.from(document.querySelectorAll(".period-btn"));
+  return Array.from(document.querySelectorAll(".period-units .period-btn"));
 }
 
+function isCompactTimeRail() {
+  return Boolean(window.matchMedia?.("(max-width: 720px)").matches);
+}
+
+/** 滑块只在左舱 4 格定宽轨道内短距平滑移动，随「周/月/年/全部」精确适配宽度。 */
 function movePeriodThumb() {
-  const control = document.querySelector(".period-control");
-  const thumb = control?.querySelector(".period-thumb");
-  const active = control?.querySelector(".period-btn.active");
-  if (!control || !thumb || !active) return;
-  const controlRect = control.getBoundingClientRect();
-  const activeRect = active.getBoundingClientRect();
-  // 滑块静态位置是 left:3px（= padding），所以位移要减掉边框和这 3px。
-  // 窄屏下控件自己会横向滚动，滑块跟着内容走，位移要换算回内容坐标系。
-  const offset = activeRect.left - controlRect.left + control.scrollLeft - control.clientLeft - 3;
-  thumb.style.width = `${activeRect.width}px`;
-  thumb.style.transform = `translateX(${offset}px)`;
+  const units = document.querySelector(".period-units");
+  const thumb = units?.querySelector(".period-thumb");
+  const active = units?.querySelector(".period-btn.active");
+  if (!units || !thumb || !active) return;
+  thumb.style.width = `${active.offsetWidth}px`;
+  thumb.style.transform = `translateX(${active.offsetLeft}px)`;
 }
 
 /**
@@ -8296,57 +8862,179 @@ function scrollSegmentIntoView(control, active, { onlyIfHidden = false } = {}) {
   });
 }
 
-/** 窄屏五段放不下时控件会横向滚动，别让选中的那段停在视野外。 */
-function scrollActivePeriodIntoView() {
-  const control = document.querySelector(".period-control");
-  scrollSegmentIntoView(control, control?.querySelector(".period-btn.active"));
+/**
+ * 右舱定宽遮罩视窗内的双层文字过渡：
+ * - 步进翻期（direction !== 0）：旧文字向反方向轻退 12px 淡出，新文字从对应方向轻滑 12px 进入；
+ * - 切换周/月/年/全（direction === 0）：极克制原地淡入淡出，整条顶栏 0px 位移。
+ */
+function updatePeriodSlotLabel(nextText, direction = 0) {
+  const stage = $("periodSlot");
+  const label = $("customPeriodLabel");
+  if (!stage || !label) return;
+  const prevText = label.textContent || "";
+  if (prevText === nextText) return;
+  if (prefersReducedMotion() || !stage.animate || !prevText) {
+    label.textContent = nextText;
+    return;
+  }
+
+  stage.querySelectorAll(".is-ghost").forEach((node) => node.remove());
+  const ghost = document.createElement("span");
+  ghost.className = "period-btn-label num is-ghost";
+  ghost.setAttribute("aria-hidden", "true");
+  ghost.textContent = prevText;
+  stage.append(ghost);
+
+  label.textContent = nextText;
+  label.getAnimations().forEach((anim) => anim.cancel());
+
+  if (direction !== 0) {
+    const exitX = direction < 0 ? "12px" : "-12px";
+    const enterX = direction < 0 ? "-12px" : "12px";
+    const ghostAnim = ghost.animate(
+      [
+        { opacity: 1, transform: "translateX(0)" },
+        { opacity: 0, transform: `translateX(${exitX})` },
+      ],
+      { duration: 170, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)", fill: "forwards" },
+    );
+    ghostAnim.onfinish = () => ghost.remove();
+    label.animate(
+      [
+        { opacity: 0, transform: `translateX(${enterX})` },
+        { opacity: 1, transform: "translateX(0)" },
+      ],
+      { duration: 170, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" },
+    );
+  } else {
+    const ghostAnim = ghost.animate(
+      [{ opacity: 1 }, { opacity: 0 }],
+      { duration: 120, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)", fill: "forwards" },
+    );
+    ghostAnim.onfinish = () => ghost.remove();
+    label.animate(
+      [{ opacity: 0 }, { opacity: 1 }],
+      { duration: 150, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" },
+    );
+  }
 }
 
-/** 把 state.period 画到分段控件上：选中态、自定义段的文字、滑块、清除按钮。 */
-function syncPeriodButtons() {
+/** 把 state.period + state.periodOffset 画到定宽时间舱上（全状态 0px 伸缩）。 */
+function syncPeriodButtons({ animateSlot = 0 } = {}) {
+  const control = $("periodControl") || document.querySelector(".period-control");
   const buttons = periodButtons();
-  if (!buttons.length) return;
-  const custom = $("customPeriodBtn");
-  if (custom) {
-    const isCustom = state.period === "custom";
-    const label = custom.querySelector(".period-btn-label");
-    if (label) label.textContent = isCustom ? customRangeLabel(state.customRange, { short: true }) : "自定义";
-    custom.classList.toggle("has-range", isCustom);
-  }
+  if (!control || !buttons.length) return;
+
+  const isCustom = state.period === "custom";
+  const isAll = state.period === "all";
+  const isNaturalSteppable = ["week", "month", "year"].includes(state.period);
+  const isInspecting = isNaturalSteppable && state.periodOffset < 0;
+  const compact = isCompactTimeRail();
+
+  control.classList.toggle("is-all", isAll);
+  control.classList.toggle("is-custom-active", isCustom);
+  control.classList.toggle("is-inspecting", isInspecting);
+
   buttons.forEach((item) => {
     const active = item.dataset.period === state.period;
     item.classList.toggle("active", active);
     item.setAttribute("aria-checked", active ? "true" : "false");
     item.tabIndex = active ? 0 : -1;
   });
-  // 任何一段都没命中时（理论上不会），至少留一个能 Tab 进来的入口。
   if (!buttons.some((item) => item.tabIndex === 0)) buttons[0].tabIndex = 0;
+
+  const prevBtn = $("periodStepPrev");
+  const nextBtn = $("periodStepNext");
+  const customMark = $("periodCustomMark");
   const clear = $("periodClear");
-  if (clear) clear.hidden = state.period !== "custom";
+  if (prevBtn) {
+    prevBtn.hidden = isCustom;
+    prevBtn.disabled = isAll || !canStepPeriod(-1);
+    const prevTitle = state.period === "week" ? "上一周" : state.period === "year" ? "上一年" : "上个月";
+    prevBtn.setAttribute("aria-label", prevTitle);
+    prevBtn.title = isAll ? "" : prevTitle;
+  }
+  if (nextBtn) {
+    nextBtn.hidden = isCustom;
+    nextBtn.disabled = isAll || !canStepPeriod(1);
+    const nextTitle = state.period === "week" ? "下一周" : state.period === "year" ? "下一年" : "下个月";
+    nextBtn.setAttribute("aria-label", nextTitle);
+    nextBtn.title = isAll ? "" : nextTitle;
+  }
+  if (customMark) customMark.hidden = !isCustom;
+  if (clear) clear.hidden = !isCustom;
+
+  const custom = $("customPeriodBtn");
+  if (custom) {
+    custom.classList.toggle("active", isCustom);
+    custom.classList.toggle("has-range", isCustom);
+    let nextText = "";
+    if (isCustom) {
+      nextText = customRangeLabel(state.customRange, { short: true });
+    } else {
+      const info = naturalPeriodText(state.period, state.periodOffset);
+      nextText = compact ? info.stepperShort : info.stepperMain;
+    }
+    updatePeriodSlotLabel(nextText, animateSlot);
+  }
+
   movePeriodThumb();
-  scrollActivePeriodIntoView();
+}
+
+function jumpToNaturalPeriod(unit, offset = 0, options = {}) {
+  if (!["week", "month", "year", "all"].includes(unit)) return;
+  const safeOffset = unit === "all" ? 0 : Math.min(0, Math.trunc(Number(offset) || 0));
+  const prevUnit = state.period;
+  const prevOffset = state.periodOffset;
+  state.period = unit;
+  state.periodOffset = safeOffset;
+  state.lastPresetPeriod = unit;
+  state.lastPresetOffset = safeOffset;
+  state.merchantFocus = "";
+  state.ledgerPage = 1;
+  const slotDir =
+    options.animateSlot !== undefined
+      ? options.animateSlot
+      : prevUnit === unit && safeOffset !== prevOffset
+        ? Math.sign(safeOffset - prevOffset)
+        : 0;
+  syncPeriodButtons({ animateSlot: slotDir });
+  updateQuickPrompts();
+  renderAll();
+  window.refreshCfoMotion?.({ scope: "global" });
+  if (options.scrollToLedger) {
+    requestAnimationFrame(() => {
+      document.getElementById("ledger")?.scrollIntoView({
+        behavior: prefersReducedMotion() ? "auto" : "smooth",
+        block: "start",
+      });
+    });
+  }
+}
+
+function stepPeriod(step) {
+  if (!canStepPeriod(step)) return;
+  jumpToNaturalPeriod(state.period, state.periodOffset + step, { animateSlot: step });
+}
+
+function resetPeriodOffset(options = {}) {
+  const unit = ["week", "month", "year"].includes(state.period) ? state.period : "month";
+  jumpToNaturalPeriod(unit, 0, { animateSlot: 1 });
+  if (options.focus) $("customPeriodBtn")?.focus();
 }
 
 function selectPeriod(button, options = {}) {
   if (!button) return;
-  // 「自定义」这一段是个开关，不是一个现成的周期：先让人把区间说出来。
   if (button.dataset.period === "custom") {
     openRangePicker();
     return;
   }
-  state.period = button.dataset.period;
-  state.lastPresetPeriod = state.period;
-  // 换周期后旧商户可能一笔都没有，留着只会得到一张空表。
-  state.merchantFocus = "";
-  state.ledgerPage = 1;
-  syncPeriodButtons();
-  updateQuickPrompts();
-  renderAll();
+  // 切换维度或再点一次当前维度时一律回到当期（offset = 0）：顺手充当零成本归位动作。
+  jumpToNaturalPeriod(button.dataset.period, 0, { animateSlot: 0 });
   if (options.focus) button.focus();
-  window.refreshCfoMotion?.({ scope: "global" });
 }
 
-/** 落定一个自定义区间：它和四个预设档一样，是全站唯一的时间尺度。 */
+/** 落定一个自定义区间：它和自然周期档一样，是全站唯一的时间尺度。 */
 function applyCustomRange(range, options = {}) {
   const start = startOfDay(range?.start);
   const end = startOfDay(range?.end ?? range?.start);
@@ -8368,21 +9056,24 @@ function applyCustomRange(range, options = {}) {
   });
 }
 
-/** 清掉自定义区间，回到上一次用过的预设档。 */
+/** 清掉自定义区间，回到上一次用过的自然周期与步进位置。 */
 function clearCustomRange(options = {}) {
-  const fallback = state.lastPresetPeriod || "today";
-  const target = periodButtons().find((item) => item.dataset.period === fallback);
-  selectPeriod(target || periodButtons()[0], options);
+  const fallback = state.lastPresetPeriod || "month";
+  const fallbackOffset = state.lastPresetOffset || 0;
+  jumpToNaturalPeriod(fallback, fallbackOffset);
+  if (options.focus) {
+    const target = periodButtons().find((item) => item.dataset.period === fallback);
+    (target || periodButtons()[0])?.focus();
+  }
 }
 
-/* --------------------------- 自定义区间选择面板 --------------------------- */
+/* --------------------------- 扁平单舞台时间选择面板 --------------------------- */
 
 const RANGE_PRESETS = [
-  { id: "last7", label: "最近 7 天" },
-  { id: "last30", label: "最近 30 天" },
-  { id: "last_month", label: "上月" },
-  { id: "year", label: "今年" },
-  { id: "last_year", label: "去年" },
+  { id: "last7", label: "近7天" },
+  { id: "last30", label: "近30天" },
+  { id: "this_quarter", label: "本季" },
+  { id: "last365", label: "近1年" },
 ];
 
 const RANGE_WEEKDAYS = ["一", "二", "三", "四", "五", "六", "日"];
@@ -8390,15 +9081,195 @@ const RANGE_WEEKDAYS = ["一", "二", "三", "四", "五", "六", "日"];
 /** 预设区间一律返回闭区间 { start, end }。 */
 function presetRange(id) {
   const today = startOfDay(getAnchorDate());
-  const thisMonth = new Date(today.getFullYear(), today.getMonth(), 1);
   if (id === "last7") return { start: addDays(today, -6), end: today };
   if (id === "last30") return { start: addDays(today, -29), end: today };
-  if (id === "last_month") return { start: addMonths(thisMonth, -1), end: addDays(thisMonth, -1) };
-  if (id === "year") return { start: new Date(today.getFullYear(), 0, 1), end: today };
-  if (id === "last_year") {
-    return { start: new Date(today.getFullYear() - 1, 0, 1), end: new Date(today.getFullYear() - 1, 11, 31) };
+  if (id === "this_quarter") {
+    const qMonth = Math.floor(today.getMonth() / 3) * 3;
+    return { start: new Date(today.getFullYear(), qMonth, 1), end: today };
   }
+  if (id === "last365") return { start: addDays(today, -364), end: today };
   return null;
+}
+
+/** 标记哪些月份存在有效消费，供 4×3 月份格展示极简数据点。 */
+function transactionYearMonthHasData(year) {
+  const hasData = Array(12).fill(false);
+  const anchor = getAnchorDate();
+  analysisTransactions().forEach((tx) => {
+    const paidAt = parseDate(tx.paid_at);
+    if (Number.isNaN(paidAt.getTime()) || paidAt > anchor || paidAt.getFullYear() !== year) return;
+    hasData[paidAt.getMonth()] = true;
+  });
+  return hasData;
+}
+
+let rangeMorphCleanup = null;
+
+function setRangeModalTab(tab, { focus = false, animate = false } = {}) {
+  const next = tab === "custom" ? "custom" : "ym";
+  const prev = state.rangeModalTab;
+  const modal = $("rangeModal");
+  const shell = modal?.querySelector(".modal-shell");
+  const shouldMorph = Boolean(
+    animate && !prefersReducedMotion() && shell && modal && !modal.hidden && prev !== next,
+  );
+
+  // 清除上一次未结束的高度伸缩态，确保连点切换依然丝滑连贯。
+  if (rangeMorphCleanup) {
+    rangeMorphCleanup();
+    rangeMorphCleanup = null;
+  }
+  const startHeight = shouldMorph ? shell.getBoundingClientRect().height : 0;
+
+  state.rangeModalTab = next;
+  const tabsHost = $("rangeTabs");
+  if (tabsHost) tabsHost.dataset.activeTab = next;
+
+  const ymBtn = $("rangeTabBtnYm");
+  const customBtn = $("rangeTabBtnCustom");
+  const ymPane = $("rangePaneYm");
+  const customPane = $("rangePaneCustom");
+  const footer = $("rangeFooter");
+  if (ymBtn) {
+    const active = next === "ym";
+    ymBtn.classList.toggle("is-active", active);
+    ymBtn.setAttribute("aria-selected", active ? "true" : "false");
+    ymBtn.tabIndex = active ? 0 : -1;
+    if (focus && active) ymBtn.focus();
+  }
+  if (customBtn) {
+    const active = next === "custom";
+    customBtn.classList.toggle("is-active", active);
+    customBtn.setAttribute("aria-selected", active ? "true" : "false");
+    customBtn.tabIndex = active ? 0 : -1;
+    if (focus && active) customBtn.focus();
+  }
+  if (ymPane) ymPane.hidden = next !== "ym";
+  if (customPane) customPane.hidden = next !== "custom";
+  if (footer) footer.hidden = next !== "custom";
+
+  if (!shouldMorph) return;
+
+  const endHeight = shell.getBoundingClientRect().height;
+  const enteringPane = next === "custom" ? customPane : ymPane;
+  if (enteringPane?.animate) {
+    enteringPane.getAnimations().forEach((anim) => anim.cancel());
+    enteringPane.animate(
+      [
+        { opacity: 0, transform: "translateY(4px)" },
+        { opacity: 1, transform: "none" },
+      ],
+      { duration: 190, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" },
+    );
+  }
+  if (next === "custom" && footer?.animate) {
+    footer.getAnimations().forEach((anim) => anim.cancel());
+    footer.animate(
+      [{ opacity: 0 }, { opacity: 1 }],
+      { duration: 180, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" },
+    );
+  }
+
+  if (!(startHeight > 0) || Math.abs(endHeight - startHeight) <= 1) return;
+
+  shell.style.height = `${startHeight}px`;
+  shell.style.overflow = "hidden";
+  void shell.offsetHeight;
+  shell.style.transition = "height 240ms cubic-bezier(0.2, 0.8, 0.2, 1)";
+  shell.style.height = `${endHeight}px`;
+
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    window.clearTimeout(timer);
+    shell.removeEventListener("transitionend", onEnd);
+    shell.style.removeProperty("height");
+    shell.style.removeProperty("overflow");
+    shell.style.removeProperty("transition");
+    if (rangeMorphCleanup === finish) rangeMorphCleanup = null;
+  };
+  const onEnd = (event) => {
+    if (event.target === shell && event.propertyName === "height") finish();
+  };
+  const timer = window.setTimeout(finish, 290);
+  shell.addEventListener("transitionend", onEnd);
+  rangeMorphCleanup = finish;
+}
+
+function renderRangeQuickJump() {
+  const titleNode = $("rangeJumpYearTitle");
+  const prevYearBtn = $("rangePrevYear");
+  const nextYearBtn = $("rangeNextYear");
+  const pickYearBtn = $("rangePickFullYear");
+  const pickYearLabel = $("rangePickFullYearLabel");
+  const matrixHost = $("rangeMonthMatrix");
+  const resetBtn = $("rangeResetCurrent");
+  if (!titleNode || !matrixHost) return;
+
+  const today = startOfDay(getAnchorDate());
+  const currentYear = today.getFullYear();
+  const floorYear = periodFloorYear();
+  const jumpYear = clamp(state.rangeJumpYear || currentYear, floorYear, currentYear);
+  state.rangeJumpYear = jumpYear;
+
+  titleNode.textContent = `${jumpYear}年`;
+  if (prevYearBtn) prevYearBtn.disabled = jumpYear <= floorYear;
+  if (nextYearBtn) nextYearBtn.disabled = jumpYear >= currentYear;
+
+  const hasDataByMonth = transactionYearMonthHasData(jumpYear);
+  const activeBounds = activePeriodBounds();
+  const isYearSelected =
+    state.period === "year" && activeBounds && activeBounds.start.getFullYear() === jumpYear;
+
+  if (pickYearBtn && pickYearLabel) {
+    pickYearBtn.classList.toggle("is-active", Boolean(isYearSelected));
+    pickYearLabel.textContent = "选择全年";
+  }
+
+  const thisMonthStart = new Date(currentYear, today.getMonth(), 1);
+  matrixHost.innerHTML = hasDataByMonth
+    .map((hasData, monthIndex) => {
+      const monthStart = new Date(jumpYear, monthIndex, 1);
+      const isFuture = monthStart > thisMonthStart;
+      const isCurrent = monthStart.getTime() === thisMonthStart.getTime();
+      const isSelected =
+        state.period === "month"
+        && activeBounds
+        && activeBounds.start.getFullYear() === jumpYear
+        && activeBounds.start.getMonth() === monthIndex;
+      const classes = ["range-month-cell"];
+      if (hasData) classes.push("has-data");
+      if (isCurrent) classes.push("is-current");
+      if (isSelected) classes.push("is-active");
+      return `
+        <button
+          class="${classes.join(" ")}"
+          type="button"
+          data-jump-month="${monthIndex}"
+          aria-pressed="${isSelected ? "true" : "false"}"
+          ${isFuture ? "disabled" : ""}
+        >${monthIndex + 1}月</button>
+      `;
+    })
+    .join("");
+
+  if (resetBtn) {
+    const unit = ["week", "month", "year"].includes(state.period) ? state.period : "month";
+    const needsReset = state.period === "custom" || state.period === "all" || state.periodOffset < 0;
+    resetBtn.textContent = unit === "week" ? "回到本周" : unit === "year" ? "回到今年" : "回到本月";
+    resetBtn.classList.toggle("is-needed", needsReset);
+    resetBtn.disabled = !needsReset;
+  }
+}
+
+function shiftRangeJumpYear(delta) {
+  const currentYear = getAnchorDate().getFullYear();
+  const floorYear = periodFloorYear();
+  const nextYear = clamp((state.rangeJumpYear || currentYear) + delta, floorYear, currentYear);
+  if (nextYear === state.rangeJumpYear) return;
+  state.rangeJumpYear = nextYear;
+  renderRangeQuickJump();
 }
 
 function dateFromKey(key) {
@@ -8406,9 +9277,9 @@ function dateFromKey(key) {
   return new Date(year, month - 1, day);
 }
 
-/** 桌面并排两个月，窄屏一次一个月。 */
+/** 统一采用极简紧凑单月扁平日历，桌面与移动端体验一致且不遮挡主界面。 */
 function isDualMonthView() {
-  return window.matchMedia("(min-width: 721px)").matches;
+  return false;
 }
 
 /** 哪天有交易——日期格下面那个点就靠它，选区间时不用盲猜哪段有数据。 */
@@ -8540,27 +9411,34 @@ function paintRangeSelection() {
  * 只点了起点（第二下没点上、或者又点回同一天）时，按下去会静默变成一天的区间——
  * 人以为选的是 9/1–9/4，结果只看到 9/1。现在按钮上写的就是实际会生效的那段。
  */
+function formatSlashDate(date) {
+  return `${date.getFullYear()}/${String(date.getMonth() + 1).padStart(2, "0")}/${String(date.getDate()).padStart(2, "0")}`;
+}
+
 function renderRangeSummary() {
   const node = $("rangeSummary");
   const apply = $("rangeApply");
+  const startOut = $("rangeStartReadout");
+  const endOut = $("rangeEndReadout");
   const committed = normalizedDraft();
   const draft = normalizedDraft({ preview: true });
   if (!node) return;
 
   if (!draft) {
-    node.innerHTML = `
-      <b>还没选</b>
-      <span>点日历里的一天定起点，或者从上面挑一段。</span>
-    `;
+    if (startOut) startOut.textContent = "未选择";
+    if (endOut) endOut.textContent = "未选择";
+    node.innerHTML = `<span>请点选起止日期</span>`;
     if (apply) {
       apply.disabled = true;
-      apply.textContent = "应用";
+      apply.textContent = "确定";
     }
     return;
   }
 
+  if (startOut) startOut.textContent = formatSlashDate(draft.start);
+  if (endOut) endOut.textContent = state.rangeDraft.end || state.rangeHoverKey ? formatSlashDate(draft.end) : "选择终点";
+
   const bounds = { start: draft.start, end: addDays(draft.end, 1) };
-  const transactions = transactionsBetween(bounds.start, bounds.end);
   const days = Math.max(1, Math.round((bounds.end - bounds.start) / 86400000));
 
   // 按钮说的是 committed：悬停预览再长，按下去也只会落地已经点出来的那段。
@@ -8574,16 +9452,10 @@ function renderRangeSummary() {
   }
 
   if (!state.rangeDraft.end) {
-    node.innerHTML = `
-      <b>${escapeHtml(customRangeLabel(draft))}</b>
-      <span>${state.rangeHoverKey ? `预览 ${days} 天 · 再点一下定终点` : "还差终点：再点一天，或者按「只应用这一天」。"}</span>
-    `;
+    node.innerHTML = `<span>${state.rangeHoverKey ? `预览 ${days} 天 · 再点定终点` : "再点一天，或直接应用这一天"}</span>`;
     return;
   }
-  node.innerHTML = `
-    <b>${escapeHtml(customRangeLabel(draft))}</b>
-    <span>${days} 天 · ${transactions.length} 笔 · ${escapeHtml(formatMoney(sum(transactions)))}</span>
-  `;
+  node.innerHTML = `<b>已选 ${days} 天</b>`;
 }
 
 function renderRangePresets() {
@@ -8618,11 +9490,24 @@ function syncRangeAnchor() {
   if (!rail) return;
   const bottom = Math.round(rail.getBoundingClientRect().bottom + 8);
   document.documentElement.style.setProperty("--range-anchor-top", `${bottom}px`);
+  const control = $("periodControl");
+  if (control && window.innerWidth > 720) {
+    const rect = control.getBoundingClientRect();
+    const width = Math.min(336, window.innerWidth - 32);
+    const left = clamp(Math.round(rect.right - width), 16, Math.max(16, window.innerWidth - width - 16));
+    document.documentElement.style.setProperty("--range-anchor-left", `${left}px`);
+    document.documentElement.style.setProperty("--range-anchor-right", "auto");
+  } else {
+    document.documentElement.style.removeProperty("--range-anchor-left");
+    document.documentElement.style.removeProperty("--range-anchor-right");
+  }
 }
 
 function renderRangePicker() {
   syncRangeAnchor();
+  setRangeModalTab(state.rangeModalTab);
   clampRangeCursor();
+  renderRangeQuickJump();
   renderRangePresets();
   renderRangeMonths();
   paintRangeSelection();
@@ -8631,11 +9516,8 @@ function renderRangePicker() {
 }
 
 /*
- * 日历该从哪个月排起。双月视图从起点排，起点和终点通常一屏都看得到；
- * 窄屏一次只画一个月，再从起点排就会把人扔在上个月——默认区间是「最近 30 天」，
- * 起点常常在上个月，于是这个月的日子一格都看不见，得先发现翻页箭头才能往下走。
- * 更糟的是选到一半被弹回上个月：第二下点不到想点的那天，最后应用出去的就只剩起点
- * 那一天。窄屏一律从靠近今天的那一头排起。
+ * 日历该从哪个月排起。统一采用单月清爽网格，始终从靠近今天的那一头排起，
+ * 避免点开「近30天」时把人扔在上个月，找不到当月日期。
  */
 function rangeAnchorMonth(range) {
   const anchor = (isDualMonthView() ? range.start : range.end || range.start) || range.start;
@@ -8643,7 +9525,16 @@ function rangeAnchorMonth(range) {
 }
 
 function openRangePicker() {
-  const base = state.customRange || presetRange("last30");
+  const activeBounds = activePeriodBounds();
+  const defaultDraft =
+    state.customRange
+    || (activeBounds ? { start: activeBounds.start, end: addDays(activeBounds.end, -1) } : null)
+    || presetRange("last30");
+  const today = startOfDay(getAnchorDate());
+  const clampedEnd = defaultDraft.end > today ? today : defaultDraft.end;
+  const base = { start: defaultDraft.start, end: clampedEnd < defaultDraft.start ? defaultDraft.start : clampedEnd };
+  state.rangeModalTab = state.period === "month" || state.period === "year" ? "ym" : "custom";
+  state.rangeJumpYear = activeBounds ? activeBounds.start.getFullYear() : today.getFullYear();
   state.rangeDraft = { start: base.start, end: base.end };
   state.rangeHoverKey = null;
   state.rangeFocusKey = dateKey(base.start);
@@ -8735,11 +9626,24 @@ function wireInteractions() {
     if (event.detail?.uid) openEvidence(event.detail.uid);
   });
 
-  // 顶栏已经表达过关注哪个时间尺度，弹窗别把这个上下文丢了。
-  // （「分析」信号卡的深链自己指定刻度，不走这里。）
+  // 顶栏已经表达过关注哪个时间尺度与哪段历史，弹窗直接承接这个锚点，不强制弹回今天。
   const openTrendForPeriod = () => {
-    state.trendMode = trendModeForPeriod();
-    openModal("trendModal");
+    const mode = trendModeForPeriod();
+    state.trendMode = mode;
+    const today = startOfDay(getAnchorDate());
+    const bounds = activePeriodBounds();
+    let keepTrendWindow = false;
+    let trendTargetStart = null;
+    if (bounds && (state.periodOffset < 0 || state.period === "custom")) {
+      const targetPeriod = trendPeriodOf(bounds.start, mode);
+      const targetLastDay = addDays(targetPeriod.end, -1);
+      state.trendWindowEnd = targetLastDay >= today ? null : targetLastDay;
+      keepTrendWindow = true;
+      trendTargetStart = targetPeriod.start;
+    } else {
+      state.trendWindowEnd = null;
+    }
+    openModal("trendModal", { keepTrendWindow, trendTargetStart });
   };
   $("openTrendModal").addEventListener("click", openTrendForPeriod);
   $("heroSpark").addEventListener("click", () => {
@@ -9174,14 +10078,35 @@ function wireInteractions() {
       revealTrendSidePanel();
       return;
     }
+    const monthBtn = event.target.closest("[data-trend-month]");
+    if (monthBtn) {
+      selectTrendMonth(monthBtn.dataset.trendMonth);
+      revealTrendSidePanel();
+      return;
+    }
     const transaction = event.target.closest("[data-transaction-uid]");
     if (transaction) openEvidence(transaction.dataset.transactionUid, transaction);
   };
   $("trendDetail").addEventListener("click", handleTrendDrilldownClick);
   $("trendSidePanel").addEventListener("click", handleTrendDrilldownClick);
 
-  // 日历 / 七天卡是一组：Tab 进来一次，方向键在格子之间走，走到哪选到哪。
+  // 年度月历 / 月日历 / 七天卡是一组：Tab 进来一次，方向键在格子之间走，走到哪选到哪。
   $("trendDetail").addEventListener("keydown", (event) => {
+    const monthCell = event.target.closest("[data-trend-month]");
+    if (monthCell && state.trendMode === "year") {
+      const [y, m] = String(monthCell.dataset.trendMonth).split("-").map(Number);
+      const delta = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -4, ArrowDown: 4 }[event.key];
+      if (!delta) return;
+      const nextIndex = m - 1 + delta;
+      if (nextIndex < 0 || nextIndex > 11) return;
+      event.preventDefault();
+      const nextKey = monthKeyFromParts(y, nextIndex);
+      const target = $("trendDetail").querySelector(`[data-trend-month="${nextKey}"]:not([disabled])`);
+      if (!target) return;
+      selectTrendMonth(nextKey);
+      target.focus();
+      return;
+    }
     const cell = event.target.closest("[data-trend-day]");
     if (!cell) return;
     const rowStep = state.trendMode === "month" ? 7 : 0;
@@ -9306,12 +10231,12 @@ function wireInteractions() {
     }
   });
 
-  document.querySelector(".period-control").addEventListener("click", (event) => {
+  document.querySelector(".period-units")?.addEventListener("click", (event) => {
     const button = event.target.closest(".period-btn");
     if (button) selectPeriod(button);
   });
 
-  document.querySelector(".period-control").addEventListener("keydown", (event) => {
+  document.querySelector(".period-units")?.addEventListener("keydown", (event) => {
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
     const buttons = periodButtons();
     const index = buttons.indexOf(document.activeElement);
@@ -9323,16 +10248,49 @@ function wireInteractions() {
         : event.key === "End"
           ? buttons[buttons.length - 1]
           : buttons[(index + (event.key === "ArrowRight" ? 1 : -1) + buttons.length) % buttons.length];
-    // 方向键路过「自定义」时只移焦点：光是走过去就弹出面板太粗暴，
-    // 真要用它，回车/空格自然会触发 click。
-    if (next.dataset.period === "custom") {
-      next.focus();
-      return;
-    }
     selectPeriod(next, { focus: true });
   });
 
+  $("periodStepPrev")?.addEventListener("click", () => stepPeriod(-1));
+  $("periodStepNext")?.addEventListener("click", () => stepPeriod(1));
+  $("customPeriodBtn")?.addEventListener("click", () => openRangePicker());
   $("periodClear").addEventListener("click", () => clearCustomRange({ focus: true }));
+
+  $("rangeTabs")?.addEventListener("click", (event) => {
+    const tab = event.target.closest("[data-range-tab]");
+    if (!tab) return;
+    setRangeModalTab(tab.dataset.rangeTab, { animate: true });
+  });
+
+  $("rangeTabs")?.addEventListener("keydown", (event) => {
+    if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+    event.preventDefault();
+    setRangeModalTab(state.rangeModalTab === "ym" ? "custom" : "ym", { focus: true, animate: true });
+  });
+
+  $("rangeResetCurrent")?.addEventListener("click", () => {
+    closeModal("rangeModal");
+    resetPeriodOffset();
+  });
+
+  $("rangePrevYear")?.addEventListener("click", () => shiftRangeJumpYear(-1));
+  $("rangeNextYear")?.addEventListener("click", () => shiftRangeJumpYear(1));
+  $("rangePickFullYear")?.addEventListener("click", () => {
+    const anchorYear = getAnchorDate().getFullYear();
+    const targetYear = state.rangeJumpYear || anchorYear;
+    closeModal("rangeModal");
+    jumpToNaturalPeriod("year", targetYear - anchorYear);
+  });
+  $("rangeMonthMatrix")?.addEventListener("click", (event) => {
+    const cell = event.target.closest("[data-jump-month]");
+    if (!cell || cell.disabled) return;
+    const today = startOfDay(getAnchorDate());
+    const targetYear = state.rangeJumpYear || today.getFullYear();
+    const targetMonth = Number(cell.dataset.jumpMonth);
+    const offset = (targetYear - today.getFullYear()) * 12 + (targetMonth - today.getMonth());
+    closeModal("rangeModal");
+    jumpToNaturalPeriod("month", offset);
+  });
 
   $("rangePresets").addEventListener("click", (event) => {
     const button = event.target.closest("[data-range-preset]");
@@ -9397,7 +10355,7 @@ function wireInteractions() {
   });
 
   window.addEventListener("resize", () => {
-    movePeriodThumb();
+    syncPeriodButtons();
     moveFilterThumb();
     // 轨道是否溢出只有量过才知道，宽度一变就要重量一次。
     syncTrackOverflow();
