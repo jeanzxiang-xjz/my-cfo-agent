@@ -35,10 +35,8 @@ class ChatStarterCardsContractTests(unittest.TestCase):
         for snippet in (
             "const STARTER_CARD_LIMIT = 3;",
             "starterBatchIndex: 0",
-            "function hasActiveChatConversation()",
             "function buildChatStarterModel()",
             "function renderChatStarterCards(",
-            "function dismissChatStarterCards(",
             'tier: "empty-ledger"',
             'tier: "empty-period"',
             'tier: "active"',
@@ -59,7 +57,13 @@ class ChatStarterCardsContractTests(unittest.TestCase):
         self.assertIn("renderChatStarterCards({ animate: true });", clear_chat)
 
         submit_q = self.controller[self.controller.index("async function submitQuestion(") :][:300]
-        self.assertIn("dismissChatStarterCards({ immediate: true });", submit_q)
+        self.assertNotIn("dismissChatStarterCards", submit_q)
+
+        add_draft = self.controller[self.controller.index("function addBillDraftMessage(") :][:260]
+        self.assertNotIn("dismissChatStarterCards", add_draft)
+
+        render_starter = self.controller[self.controller.index("function renderChatStarterCards(") :][:500]
+        self.assertNotIn("hasActiveChatConversation", render_starter)
 
         busy = self.controller[self.controller.index("function setChatBusy(") :][:900]
         self.assertIn('querySelectorAll("[data-starter-card], [data-starter-reroll]")', busy)
@@ -97,7 +101,6 @@ class ChatStarterCardsContractTests(unittest.TestCase):
             ".chat-starter-bubbles",
             ".chat-starter-bubble",
             ".chat-starter-bubble.is-accent",
-            ".chat-starter-dock.is-exiting",
         ):
             with self.subTest(selector=selector):
                 self.assertIn(selector, self.styles)

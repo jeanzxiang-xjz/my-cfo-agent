@@ -91,6 +91,17 @@ class TimeCapsuleStaticContractTests(unittest.TestCase):
         self.assertIn(".category-stack-drawer", styles)
         self.assertIn(".category-stack-toggle", styles)
 
+    def test_top_rail_moves_capture_tutorial_to_nav_and_labels_actions(self) -> None:
+        nav_block = self.app[self.app.index('className="rail-nav"') :][:900]
+        self.assertIn('id="openCaptureModal"', nav_block)
+        self.assertIn("教程", nav_block)
+
+        actions_block = self.app[self.app.index('className="rail-actions"') :][:900]
+        self.assertNotIn('id="openCaptureModal"', actions_block)
+        for label in ("趋势", "预算", "账户"):
+            with self.subTest(label=label):
+                self.assertIn(f'<span className="rail-action-text">{label}</span>', actions_block)
+
 
 class CrossYearChatCardsTests(unittest.TestCase):
     def test_year_period_derives_annual_budget_from_monthly_budget(self) -> None:

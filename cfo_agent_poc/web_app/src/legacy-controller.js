@@ -4275,7 +4275,7 @@ function setCaptureModalMode(mode = "full") {
   state.captureModalMode = quick ? "quick" : "full";
   modal.classList.toggle("is-quick-upload", quick);
   const title = $("captureTitle");
-  if (title) title.textContent = quick ? "上传账单截图" : "记一笔";
+  if (title) title.textContent = quick ? "上传账单截图" : "记账教程";
   const subtitle = $("captureSubtitle");
   if (subtitle) {
     subtitle.textContent = quick
@@ -4874,7 +4874,7 @@ function renderHeader() {
       summaryEl.classList.remove("is-empty");
     } else {
       summaryValue.textContent = "待录入";
-      summaryEl.title = "大脑还没有消费记录，点右上角「记一笔」或语音记下第一笔。";
+      summaryEl.title = "大脑还没有消费记录，点顶栏「教程」或语音记下第一笔。";
       summaryEl.classList.add("is-empty");
     }
   }
@@ -5717,7 +5717,7 @@ function renderSectionNarrative(items) {
   if (!selected.length) {
     node.textContent = correctionCount
       ? `账本已保留 ${correctionCount} 笔待订正记录，补全后才会进入消费分析。`
-      : `${periodLabel()}还没有消费记录，换个周期，或者用「记一笔」上传账单截图。`;
+      : `${periodLabel()}还没有消费记录，换个周期，或者点顶栏「教程」了解快捷记账。`;
     return;
   }
 
@@ -5736,7 +5736,7 @@ function renderDecisionFeed() {
     $("decisionFeed").innerHTML = emptyState({
       icon: "alert",
       title: `${periodLabel()}还没有消费记录`,
-      hint: "换一个周期，或者用「记一笔」上传账单截图，Agent 就会开始给结论。",
+      hint: "换一个周期，或者点顶栏「教程」了解快捷记账与传图方式。",
     });
     return;
   }
@@ -6766,16 +6766,6 @@ function hasConfiguredBudget() {
   return Number(b.day) > 0 || Number(b.week) > 0 || Number(b.month) > 0;
 }
 
-function hasActiveChatConversation() {
-  if (state.chatHistory.some((item) => item.role === "user")) return true;
-  if (state.billDrafts.size > 0) return true;
-  return Boolean(
-    document.querySelector(
-      "#chatMessages .message.user, #chatMessages .message.bill-card-message, #chatMessages .message.thinking-message",
-    ),
-  );
-}
-
 function starterShortPeriodLabel(period = state.period, offset = state.periodOffset) {
   if (period === "custom") return "这段时间";
   if (period === "all") return "一共";
@@ -6884,9 +6874,9 @@ function buildChatStarterModel() {
         id: "onboard_capture_full",
         kind: "action",
         action: "capture-full",
-        icon: "plus-circle",
-        title: "开始记一笔",
-        hook: "展开记一笔，配置或上传账单",
+        icon: "book-open",
+        title: "查看记账教程",
+        hook: "快捷指令与传图记账指南",
       });
     } else {
       cards.push({
@@ -7066,30 +7056,9 @@ function buildChatStarterModel() {
   };
 }
 
-function dismissChatStarterCards({ immediate = false } = {}) {
-  const dock = $("chatStarterDock");
-  if (!dock) return;
-  const hostMessage = dock.closest(".message");
-  const cleanup = () => {
-    dock.remove();
-    hostMessage?.classList.remove("has-starter-guide");
-  };
-  if (immediate || prefersReducedMotion()) {
-    cleanup();
-    return;
-  }
-  if (dock.classList.contains("is-exiting")) return;
-  dock.classList.add("is-exiting");
-  window.setTimeout(cleanup, 160);
-}
-
 function renderChatStarterCards({ animate = false } = {}) {
   const container = $("chatMessages");
   if (!container || !state.hasLoaded) return;
-  if (hasActiveChatConversation()) {
-    dismissChatStarterCards({ immediate: true });
-    return;
-  }
 
   const hostMessage = container.querySelector("[data-welcome-message]");
   const hostBubble = hostMessage?.querySelector(".message-bubble");
@@ -7100,7 +7069,8 @@ function renderChatStarterCards({ animate = false } = {}) {
 
   const model = buildChatStarterModel();
   if (!model.cards.length) {
-    dismissChatStarterCards({ immediate: true });
+    $("chatStarterDock")?.remove();
+    hostMessage.classList.remove("has-starter-guide");
     return;
   }
 
@@ -7658,7 +7628,6 @@ async function askCfoAgent(question, history, { scoped = true, voiceEntry = fals
  */
 async function submitQuestion(question, { scoped = true, voiceEntry = false } = {}) {
   if (state.chatBusy) return;
-  dismissChatStarterCards({ immediate: true });
   setChatBusy(true);
   const priorHistory = [...state.chatHistory];
   const tagOptions = voiceEntry ? { periodTag: "语音" } : (scoped ? { periodTag: periodLabel(state.period) } : {});
@@ -8174,7 +8143,6 @@ function mountBillDraftNode(messageNode, rawDraft) {
 }
 
 function addBillDraftMessage(rawDraft) {
-  dismissChatStarterCards({ immediate: true });
   const placeholder = addMessage("agent", "正在准备账单卡片", { save: false, thinking: true });
   const draft = mountBillDraftNode(placeholder, rawDraft);
   followChatToLatest();

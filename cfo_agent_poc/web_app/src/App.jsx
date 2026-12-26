@@ -139,6 +139,16 @@ function TopRail() {
         <a className="nav-item" href="#ledger" data-nav-section="ledger">
           账本
         </a>
+        <button
+          id="openCaptureModal"
+          className="nav-item"
+          type="button"
+          aria-haspopup="dialog"
+          aria-label="记账教程：连接 iPhone 快捷指令或上传账单截图"
+          title="记账教程"
+        >
+          教程
+        </button>
       </nav>
 
       <div className="rail-tail">
@@ -203,15 +213,13 @@ function TopRail() {
             <Ph name="chart-line-up" />
             <span className="rail-action-text">趋势</span>
           </button>
-          <button id="openCaptureModal" className="rail-action" type="button" aria-label="记一笔：连接 iPhone 或上传截图" title="记一笔">
-            <Ph name="plus-circle" />
-            <span className="rail-action-text">记一笔</span>
-          </button>
-          <button id="openBudgetSettings" className="rail-action rail-action-icon" type="button" aria-label="预算配置" title="预算配置">
+          <button id="openBudgetSettings" className="rail-action" type="button" aria-label="预算配置" title="预算配置">
             <Ph name="sliders-horizontal" />
+            <span className="rail-action-text">预算</span>
           </button>
-          <button id="openAccountModal" className="rail-action rail-action-icon" type="button" aria-label="账户" title="账户">
+          <button id="openAccountModal" className="rail-action" type="button" aria-label="个人账户" title="个人账户">
             <Ph name="user-circle" />
+            <span className="rail-action-text">账户</span>
           </button>
         </div>
       </div>
@@ -839,10 +847,10 @@ function CaptureModal() {
       <section className="modal-shell sync-modal" role="dialog" aria-modal="true" aria-labelledby="captureTitle">
         <div className="modal-header">
           <div>
-            <h2 id="captureTitle">记一笔</h2>
+            <h2 id="captureTitle">记账教程</h2>
             <p id="captureSubtitle">支付后在 iPhone 上点一下快捷指令，账单截图直接传进你的账本。</p>
           </div>
-          <button className="modal-close" type="button" data-modal-close="captureModal" aria-label="关闭记一笔">
+          <button className="modal-close" type="button" data-modal-close="captureModal" aria-label="关闭记账教程">
             <Ph name="x" />
           </button>
         </div>

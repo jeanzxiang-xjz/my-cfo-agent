@@ -971,14 +971,19 @@ body.is-scrolled .rail {
 
 .nav-item {
   position: relative;
-  display: flex;
+  display: inline-flex;
   align-items: center;
   height: 32px;
   padding: 0 var(--sp-3);
+  border: 0;
   border-radius: var(--r-sm);
+  background: transparent;
   color: var(--muted);
+  font: inherit;
   font-size: var(--fs-sm);
   font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
   transition: color var(--dur-2) var(--ease-out), background var(--dur-2) var(--ease-out);
 }
 
@@ -1295,13 +1300,14 @@ body.is-scrolled .rail {
 .rail-action {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   height: 32px;
   padding: 0 var(--sp-3);
   border-radius: var(--r-sm);
   color: var(--muted);
   font-size: var(--fs-sm);
   font-weight: 500;
+  white-space: nowrap;
   transition: color var(--dur-2) var(--ease-out), background var(--dur-2) var(--ease-out);
 }
 
@@ -2478,15 +2484,6 @@ svg.ph.chat-sync-icon .s {
   margin-top: 10px;
   padding-top: 9px;
   border-top: 1px solid color-mix(in srgb, var(--chat-line) 72%, transparent);
-  transition:
-    opacity 150ms var(--ease-out),
-    transform 150ms var(--ease-out);
-}
-
-.chat-starter-dock.is-exiting {
-  opacity: 0;
-  transform: translateY(-4px);
-  pointer-events: none;
 }
 
 .chat-starter-lead {
@@ -13874,7 +13871,7 @@ body.chat-expanded-open .toast-region {
 
 @media (max-width: 720px) {
   .rail {
-    gap: var(--sp-2) var(--sp-4);
+    gap: var(--sp-2);
     padding-bottom: var(--sp-2);
   }
 
@@ -13884,24 +13881,36 @@ body.chat-expanded-open .toast-region {
 
   .rail-nav {
     justify-self: end;
+    gap: 2px;
+  }
+
+  .nav-item {
+    padding: 0 9px;
+  }
+
+  .nav-item.is-active::after,
+  .nav-item.active::after {
+    left: 9px;
+    right: 9px;
   }
 
   .rail-tail {
-    gap: var(--sp-2);
+    gap: 10px;
   }
 
-  /* 手机端左舱收成四格等宽「周/月/年/全」（总宽 207px），与右侧 4 枚功能图标（140px）同行 0px 伸缩 */
+  /* 手机端右侧三枚功能收为扁平纯图标，把省出的宽度还给时间舱：全程随视口定宽，切换周期 0px 伸缩，周区间完整不截断 */
   .period-control {
-    flex: none;
-    max-width: 100%;
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 340px;
   }
 
   .period-units {
-    grid-template-columns: repeat(4, 25px);
+    grid-template-columns: repeat(4, 26px);
   }
 
   .period-thumb {
-    width: 25px;
+    width: 26px;
   }
 
   .period-btn-all-suffix {
@@ -13913,23 +13922,25 @@ body.chat-expanded-open .toast-region {
   }
 
   .period-divider {
-    margin: 0 2px;
+    margin: 0 3px;
   }
 
   .period-stepper {
-    width: 94px;
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
     gap: 0;
   }
 
   .period-slot-edge,
   .period-step-btn,
   .period-custom-mark {
-    width: 17px;
+    width: 18px;
   }
 
   .period-clear {
-    width: 17px;
-    height: 17px;
+    width: 18px;
+    height: 18px;
   }
 
   .period-trigger {
@@ -13954,15 +13965,23 @@ body.chat-expanded-open .toast-region {
   }
 
   .rail-actions {
+    flex: none;
+    gap: 4px;
     padding-left: 0;
     border-left: 0;
   }
 
-  /* 手机上收成纯图标，rail 才能保持两行高度 */
+  /* 手机端「趋势 / 预算 / 账户」收为扁平纯图标（文字裁剪供读屏读取），为左侧时间舱让出充足宽度 */
   .rail-action {
     width: 32px;
+    height: 32px;
     padding: 0;
     justify-content: center;
+  }
+
+  .rail-action svg {
+    width: 16px;
+    height: 16px;
   }
 
   .rail-action-text {
