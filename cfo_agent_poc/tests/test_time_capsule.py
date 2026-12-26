@@ -27,6 +27,7 @@ import server
 
 APP = WEB_APP_DIR / "src" / "App.jsx"
 CONTROLLER = WEB_APP_DIR / "src" / "legacy-controller.js"
+STYLES = WEB_APP_DIR / "styles.css"
 
 
 class TimeCapsuleStaticContractTests(unittest.TestCase):
@@ -77,6 +78,18 @@ class TimeCapsuleStaticContractTests(unittest.TestCase):
         # 自定义单日区间（只应用这一天）自动切为笔均支出
         metrics = self.controller[self.controller.index("function renderMetrics(") :][:1200]
         self.assertIn("sameDay(state.customRange.start, state.customRange.end)", metrics)
+
+    def test_mobile_category_stack_folds_after_ten_items(self) -> None:
+        styles = STYLES.read_text(encoding="utf-8")
+        self.assertIn("const CATEGORY_STACK_MOBILE_LIMIT = 10;", self.controller)
+        self.assertIn("categoryStackExpanded: false", self.controller)
+        self.assertIn("function syncCategoryStackOverflowState()", self.controller)
+        self.assertIn("category-stack-overflow", self.controller)
+        self.assertIn("data-category-stack-toggle", self.controller)
+        self.assertIn("id=\"categoryStackOverflow\"", self.controller)
+        self.assertIn(".category-stack-overflow", styles)
+        self.assertIn(".category-stack-drawer", styles)
+        self.assertIn(".category-stack-toggle", styles)
 
 
 class CrossYearChatCardsTests(unittest.TestCase):

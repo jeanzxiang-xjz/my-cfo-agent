@@ -183,6 +183,7 @@ let state = {
   rangeFocusKey: null,
   filter: "all",
   merchantFocus: "",
+  categoryStackExpanded: false,
   ledgerFilterExpanded: false,
   ledgerFilterSearch: "",
   // 分类是从筛选栏以外选中的（支出去向、分析卡片、更多分类弹层）时，把它的胶囊临时提到「全部」后面：
@@ -192,6 +193,7 @@ let state = {
   ledgerAmountSort: "date",
   chatHistory: [],
   chatBusy: false,
+  starterBatchIndex: 0,
   billDrafts: new Map(),
   voiceActive: false,
   voiceTranscribing: false,
@@ -5840,6 +5842,57 @@ function askFromInsight(question) {
   submitQuestion(question);
 }
 
+const CATEGORY_STACK_MOBILE_LIMIT = 10;
+
+function renderCategoryRowHtml(category, value, index, total) {
+  const share = total > 0 ? (value.amount / total) * 100 : 0;
+  const label = categoryLabel(category);
+  const selected = state.filter === category;
+  const segKey = index < COMPOSITION_TOP_COUNT ? category : COMPOSITION_REST_KEY;
+  return `
+    <button class="category-row${selected ? " is-selected" : ""}" type="button" data-category-jump="${escapeHtml(category)}" data-seg-key="${escapeHtml(segKey)}" aria-pressed="${selected}" aria-label="${escapeHtml(`${label}，${value.count} 笔，${formatMoney(value.amount)}`)}">
+      <span class="category-name">
+        <span class="legend-dot" style="--seg-color:${categoryColor(category)}" aria-hidden="true"></span>
+        <strong>${escapeHtml(label)}</strong>
+      </span>
+      <span class="category-value">${escapeHtml(formatMoney(value.amount))}</span>
+      <span class="category-track" aria-hidden="true"><span style="--category-ratio:${(clamp(share, 0, 100) / 100).toFixed(4)};--seg-color:${categoryColor(category)}"></span></span>
+      <span class="category-sub">${value.count} 笔 · 占 ${Math.round(share)}%</span>
+      <span class="category-jump" aria-hidden="true">
+        <span class="category-jump-copy is-go">看这 ${value.count} 笔</span>
+        <span class="category-jump-copy is-cancel">取消筛选</span>
+        <span class="category-jump-chevron">›</span>
+      </span>
+    </button>
+  `;
+}
+
+function syncCategoryStackOverflowState() {
+  const overflow = document.querySelector("#categoryStack .category-stack-overflow");
+  if (!overflow) return;
+  const expanded = Boolean(state.categoryStackExpanded);
+  const toggle = overflow.querySelector(".category-stack-toggle");
+  const selectedInOverflow = Array.from(overflow.querySelectorAll("#categoryStackOverflow [data-category-jump]"))
+    .find((row) => state.filter === row.dataset.categoryJump);
+  const hasSelected = Boolean(selectedInOverflow);
+  overflow.classList.toggle("is-expanded", expanded);
+  overflow.classList.toggle("has-selected-filter", hasSelected);
+  if (!toggle) return;
+  toggle.setAttribute("aria-expanded", String(expanded));
+  const restCount = toggle.dataset.restCount || "";
+  const labelEl = toggle.querySelector(".category-stack-toggle-label");
+  if (labelEl) {
+    labelEl.textContent = expanded ? `收起其余 ${restCount} 项` : `其余 ${restCount} 项分类`;
+  }
+  const metaEl = toggle.querySelector(".category-stack-toggle-meta");
+  if (metaEl) {
+    const selectedLabel = hasSelected ? categoryLabel(selectedInOverflow.dataset.categoryJump) : "";
+    metaEl.textContent = hasSelected && !expanded
+      ? `已选·${selectedLabel}`
+      : (toggle.dataset.restMeta || "");
+  }
+}
+
 function renderCategoryStack() {
   const selected = scopedTransactions(state.period);
   const grouped = groupByCategory(selected);
@@ -5847,32 +5900,61 @@ function renderCategoryStack() {
   // 分类只统计正向消费，因此占比总额也必须使用分类金额总和，不能混用净支出。
   const total = entries.reduce((acc, [, value]) => acc + value.amount, 0);
 
-  $("categoryStack").innerHTML = entries.length
-    ? entries
-        .map(([category, value], index) => {
-          const share = total > 0 ? (value.amount / total) * 100 : 0;
-          const label = categoryLabel(category);
-          const selected = state.filter === category;
-          const segKey = index < COMPOSITION_TOP_COUNT ? category : COMPOSITION_REST_KEY;
-          return `
-            <button class="category-row${selected ? " is-selected" : ""}" type="button" data-category-jump="${escapeHtml(category)}" data-seg-key="${escapeHtml(segKey)}" aria-pressed="${selected}" aria-label="${escapeHtml(`${label}，${value.count} 笔，${formatMoney(value.amount)}`)}">
-              <span class="category-name">
-                <span class="legend-dot" style="--seg-color:${categoryColor(category)}" aria-hidden="true"></span>
-                <strong>${escapeHtml(label)}</strong>
-              </span>
-              <span class="category-value">${escapeHtml(formatMoney(value.amount))}</span>
-              <span class="category-track" aria-hidden="true"><span style="--category-ratio:${(clamp(share, 0, 100) / 100).toFixed(4)};--seg-color:${categoryColor(category)}"></span></span>
-              <span class="category-sub">${value.count} 笔 · 占 ${Math.round(share)}%</span>
-              <span class="category-jump" aria-hidden="true">
-                <span class="category-jump-copy is-go">看这 ${value.count} 笔</span>
-                <span class="category-jump-copy is-cancel">取消筛选</span>
-                <span class="category-jump-chevron">›</span>
-              </span>
-            </button>
-          `;
-        })
-        .join("")
-    : ""; // 空态已经由上方的构成条给出，这里不再重复一遍
+  if (!entries.length) {
+    $("categoryStack").innerHTML = ""; // 空态已经由上方的构成条给出，这里不再重复一遍
+    return;
+  }
+
+  const primaryEntries = entries.slice(0, CATEGORY_STACK_MOBILE_LIMIT);
+  const overflowEntries = entries.slice(CATEGORY_STACK_MOBILE_LIMIT);
+  const primaryHtml = primaryEntries
+    .map(([category, value], index) => renderCategoryRowHtml(category, value, index, total))
+    .join("");
+
+  if (!overflowEntries.length) {
+    $("categoryStack").innerHTML = primaryHtml;
+    return;
+  }
+
+  const restCount = overflowEntries.length;
+  const restAmount = overflowEntries.reduce((acc, [, value]) => acc + value.amount, 0);
+  const restShare = total > 0 ? (restAmount / total) * 100 : 0;
+  const restMeta = `${formatMoney(restAmount)} · 占 ${Math.round(restShare)}%`;
+  const expanded = Boolean(state.categoryStackExpanded);
+  const selectedOverflow = overflowEntries.find(([category]) => state.filter === category);
+  const overflowHtml = overflowEntries
+    .map(([category, value], index) => renderCategoryRowHtml(category, value, CATEGORY_STACK_MOBILE_LIMIT + index, total))
+    .join("");
+  const footerHtml = restCount > 6
+    ? `
+      <button class="category-stack-collapse-foot" type="button" data-category-stack-toggle="foot">
+        <span>收起其余 ${restCount} 项分类</span>
+        ${ph("caret-down", "category-stack-toggle-caret")}
+      </button>
+    `
+    : "";
+
+  $("categoryStack").innerHTML = `
+    ${primaryHtml}
+    <div class="category-stack-overflow${expanded ? " is-expanded" : ""}${selectedOverflow ? " has-selected-filter" : ""}">
+      <button class="category-stack-toggle" type="button" data-category-stack-toggle="head" data-rest-count="${restCount}" data-rest-meta="${escapeHtml(restMeta)}" aria-expanded="${expanded ? "true" : "false"}" aria-controls="categoryStackOverflow">
+        <span class="category-stack-toggle-main">
+          <span class="legend-dot category-stack-toggle-dot" aria-hidden="true"></span>
+          <span class="category-stack-toggle-label">${expanded ? `收起其余 ${restCount} 项` : `其余 ${restCount} 项分类`}</span>
+        </span>
+        <span class="category-stack-toggle-side">
+          <span class="category-stack-toggle-meta">${escapeHtml(selectedOverflow && !expanded ? `已选·${categoryLabel(selectedOverflow[0])}` : restMeta)}</span>
+          ${ph("caret-down", "category-stack-toggle-caret")}
+        </span>
+      </button>
+      <div class="category-stack-drawer" id="categoryStackOverflow">
+        <div class="category-stack-drawer-inner">
+          ${overflowHtml}
+          ${footerHtml}
+        </div>
+      </div>
+    </div>
+  `;
 }
 
 /** 支出去向的选中态不单独存：它就是账本当前的分类筛选，账本那边一改这里跟着变。 */
@@ -5884,6 +5966,7 @@ function syncCategoryStackSelection() {
     row.setAttribute("aria-pressed", String(selected));
     if (selected) selectedSegKey = row.dataset.segKey;
   });
+  syncCategoryStackOverflowState();
   // 选中的分类在构成条上那一段常亮，和悬停的临时提亮分开记，鼠标移走也不丢。
   document.querySelectorAll("#coreNodes [data-seg-key]").forEach((node) => {
     node.classList.toggle("is-selected", Boolean(selectedSegKey) && node.dataset.segKey === selectedSegKey);
@@ -6659,9 +6742,423 @@ function setChatBusy(busy) {
   document.querySelectorAll(".quick-prompts button").forEach((node) => {
     node.disabled = busy;
   });
+  document.querySelectorAll("[data-starter-card], [data-starter-reroll]").forEach((node) => {
+    node.disabled = busy;
+  });
   document.querySelectorAll("[data-card-followup]").forEach((node) => {
     node.disabled = busy;
   });
+}
+
+/* --------------------- 欢迎语对话框内快捷提问引导 --------------------- */
+
+const STARTER_CARD_LIMIT = 3;
+
+const STARTER_FAMILY_ICON = {
+  forecast: "chart-line-up",
+  whatif: "scissors",
+  creep: "trend-up",
+  review: "sparkle",
+};
+
+function hasConfiguredBudget() {
+  const b = state.budgets || {};
+  return Number(b.day) > 0 || Number(b.week) > 0 || Number(b.month) > 0;
+}
+
+function hasActiveChatConversation() {
+  if (state.chatHistory.some((item) => item.role === "user")) return true;
+  if (state.billDrafts.size > 0) return true;
+  return Boolean(
+    document.querySelector(
+      "#chatMessages .message.user, #chatMessages .message.bill-card-message, #chatMessages .message.thinking-message",
+    ),
+  );
+}
+
+function starterShortPeriodLabel(period = state.period, offset = state.periodOffset) {
+  if (period === "custom") return "这段时间";
+  if (period === "all") return "一共";
+  return naturalPeriodText(period, offset).chip;
+}
+
+function starterScopeBadgeText(period = state.period, offset = state.periodOffset) {
+  if (period === "custom" && state.customRange) return customRangeLabel(state.customRange, { short: true });
+  return naturalPeriodText(period, offset).chip;
+}
+
+function syncInitialWelcomeCopy(isEmptyLedger) {
+  const welcomeNode = document.querySelector('#chatMessages [data-welcome-message="initial"]');
+  if (!welcomeNode) return;
+  const body = welcomeNode.querySelector(".message-body");
+  if (!body) return;
+  const owner = ownerName();
+  const nextText = isEmptyLedger
+    ? `${owner ? `${owner}，` : ""}账本还是空的，先记第一笔，或点下面试试看 👋`
+    : `${owner ? `${owner}，` : ""}账本已经准备好了，你可以来咨询任何一笔消费，尽管来问吧🤗`;
+  if (body.textContent.trim() !== nextText) {
+    setMessageContent(body, "agent", nextText);
+  }
+}
+
+function buildStarterOverflowPool(ctx, shortLabel, excludedIds) {
+  const pool = [];
+  const pushIfUnique = (item) => {
+    if (!item || excludedIds.has(item.id) || pool.some((entry) => entry.id === item.id)) return;
+    pool.push(item);
+  };
+
+  pushIfUnique({
+    id: "starter_overview",
+    icon: "list-bullets",
+    title: `${shortLabel}钱都花哪了？`,
+    hook: "按分类看清主要去向",
+    question: `${ctx.when}的消费情况怎么样？帮我拆解一下钱主要花在哪几类？`,
+    scoped: true,
+  });
+  pushIfUnique({
+    id: "starter_largest",
+    icon: "money-wavy",
+    title: `${shortLabel}最贵的是哪几笔？`,
+    hook: "快速拉出大额支出排行",
+    question: `${ctx.when}最大的几笔支出是什么？`,
+    scoped: true,
+  });
+  if (ctx.count >= 6) {
+    pushIfUnique({
+      id: "starter_rhythm",
+      icon: "heartbeat",
+      title: "消费作息健康吗？",
+      hook: "从下单时段看生活节奏",
+      question: `分析一下我${ctx.span}的消费习惯和作息时段，有没有熬夜或夜间消费偏多的情况？`,
+      scoped: true,
+    });
+  }
+
+  eligiblePrompts(ctx).forEach((item) => {
+    const label = typeof item.label === "function" ? item.label(ctx) : item.label;
+    const title = /[？?]$/.test(label) ? label : `${label}？`;
+    pushIfUnique({
+      id: `lib_${item.id}`,
+      icon: STARTER_FAMILY_ICON[item.family] || "sparkle",
+      title,
+      hook: item.hook || "基于你的账本直接给出判断",
+      question: item.question(ctx),
+      scoped: item.scope !== "free",
+    });
+  });
+
+  return pool;
+}
+
+function buildChatStarterModel() {
+  const allAnalysis = analysisTransactions();
+  const scopeBadge = starterScopeBadgeText();
+  const anyBudget = hasConfiguredBudget();
+
+  // Tier C：零账单新用户（3 枚：语音记一笔 + 调整/配置预算 + 开始记一笔）
+  if (!allAnalysis.length) {
+    const cards = [];
+    if (!state.demo) {
+      cards.push({
+        id: "onboard_voice",
+        kind: "action",
+        action: "voice",
+        accent: true,
+        icon: "microphone",
+        title: "语音记一笔",
+        hook: "像聊天一样说「午饭花了 32」",
+      });
+    }
+    cards.push({
+      id: "onboard_budget",
+      kind: "action",
+      action: "budget",
+      accent: Boolean(state.demo),
+      icon: "sliders-horizontal",
+      title: anyBudget ? "调整消费预算" : "配置消费预算",
+      hook: anyBudget ? "查看或调整日、周、月预算" : "设置日、周、月预算额度",
+    });
+    if (!state.demo) {
+      cards.push({
+        id: "onboard_capture_full",
+        kind: "action",
+        action: "capture-full",
+        icon: "plus-circle",
+        title: "开始记一笔",
+        hook: "展开记一笔，配置或上传账单",
+      });
+    } else {
+      cards.push({
+        id: "onboard_capabilities",
+        kind: "question",
+        icon: "sparkle",
+        title: "你能帮我做什么？",
+        hook: "看看支持哪些查账与分析",
+        question: "作为我的私人 CFO，你都能帮我做哪些记账和财务分析？",
+        scoped: false,
+      });
+    }
+    return {
+      tier: "empty-ledger",
+      lead: "你可以先试试：",
+      canReroll: false,
+      cards,
+    };
+  }
+
+  const scoped = scopedTransactions(state.period);
+
+  // Tier B：当前周期还未记录到消费（3 枚：语音记一笔 + 调整预算 + 我是什么样的消费者）
+  if (!scoped.length) {
+    const ctx = promptContext(state.period);
+    const cards = [];
+    if (!state.demo) {
+      cards.push({
+        id: "empty_period_voice",
+        kind: "action",
+        action: "voice",
+        accent: true,
+        icon: "microphone",
+        title: "语音记一笔",
+        hook: "像聊天一样说「午饭花了 32」",
+      });
+    }
+    cards.push({
+      id: "empty_period_budget",
+      kind: "action",
+      action: "budget",
+      accent: Boolean(state.demo),
+      icon: "sliders-horizontal",
+      title: ctx.inProgress && ctx.budget > 0 ? `调整${scopeBadge}预算` : (anyBudget ? "调整消费预算" : "配置消费预算"),
+      hook: (ctx.inProgress && ctx.budget > 0) || anyBudget ? "查看或调整日、周、月预算" : "设置日、周、月预算额度",
+    });
+    cards.push({
+      id: "empty_period_persona",
+      kind: "question",
+      icon: "sparkle",
+      title: "我是什么样的消费者？",
+      hook: "按历史账单，画张消费画像",
+      question: "用三句话说说，从整本账单来看我是个什么样的消费者？",
+      scoped: false,
+    });
+    return {
+      tier: "empty-period",
+      lead: `${scopeBadge}暂无消费，可以试试：`,
+      canReroll: false,
+      cards,
+    };
+  }
+
+  // Tier A：常规有账态（精选 3 枚互补高价值提问，支持每批 3 枚换一批）
+  const ctx = promptContext(state.period);
+  const shortLabel = starterShortPeriodLabel();
+  const prevScoped =
+    ["week", "month", "year"].includes(state.period) && state.periodOffset === 0
+      ? scopedTransactions(state.period, state.periodOffset - 1)
+      : [];
+  const prevLabel = state.period === "week" ? "上周" : state.period === "year" ? "去年" : "上月";
+
+  const slot1 =
+    ctx.inProgress && ctx.budget > 0
+      ? ctx.spent >= ctx.budget
+        ? {
+            id: "starter_budget_over",
+            kind: "question",
+            icon: "warning-circle",
+            title: `${shortLabel}超预算怎么收？`,
+            hook: "看看剩下几天怎么收住",
+            question: `${ctx.span}已经超预算了，目前预算使用率是多少？剩下几天怎么收住？`,
+            scoped: true,
+          }
+        : {
+            id: "starter_budget_pace",
+            kind: "question",
+            icon: "chart-line-up",
+            title: `${shortLabel}预算还稳吗？`,
+            hook: "算算每天还能花多少",
+            question: `${ctx.span}预算使用率是多少？按现在节奏月底会超吗，每天还能花多少？`,
+            scoped: true,
+          }
+      : {
+          id: "starter_overview",
+          kind: "question",
+          icon: "list-bullets",
+          title: `${shortLabel}钱都花哪了？`,
+          hook: "按分类看清主要去向",
+          question: `${ctx.when}的消费情况怎么样？帮我拆解一下钱主要花在哪几类？`,
+          scoped: true,
+        };
+
+  const slot2 =
+    prevScoped.length > 0
+      ? {
+          id: "starter_compare",
+          kind: "question",
+          icon: "arrows-left-right",
+          title: `比${prevLabel}花多了吗？`,
+          hook: "对比增减，揪出涨价项",
+          question: `${ctx.span}和${prevLabel}比消费变化怎么样？哪几类变多了？`,
+          scoped: true,
+        }
+      : {
+          id: "starter_largest",
+          kind: "question",
+          icon: "money-wavy",
+          title: `${shortLabel}最贵的是哪几笔？`,
+          hook: "快速拉出大额支出排行",
+          question: `${ctx.when}最大的几笔支出是什么？`,
+          scoped: true,
+        };
+
+  const slot3 =
+    ctx.topFlex && ctx.topFlexShare >= 0.18 && ctx.count >= 4
+      ? {
+          id: "starter_trim_flex",
+          kind: "question",
+          icon: "scissors",
+          title: `${ctx.topFlex}怎么省？`,
+          hook: "看看高频支出能省多少",
+          question: `${ctx.span}在${ctx.topFlex}上花了不少，帮我看看明细，如果少花两成一年能省多少？`,
+          scoped: true,
+        }
+      : ctx.count >= 6
+        ? {
+            id: "starter_rhythm",
+            kind: "question",
+            icon: "heartbeat",
+            title: "消费作息健康吗？",
+            hook: "从下单时段看生活节奏",
+            question: `分析一下我${ctx.span}的消费习惯和作息时段，有没有熬夜或夜间消费偏多的情况？`,
+            scoped: true,
+          }
+        : {
+            id: "starter_best_buy",
+            kind: "question",
+            icon: "hand-heart",
+            title: "哪笔花得最值？",
+            hook: "简短复盘这几笔值不值",
+            question: `回头看，${ctx.span}这几笔消费里哪笔花得最值，哪笔最可以不花？`,
+            scoped: true,
+          };
+
+  const primaryCards = [slot1, slot2, slot3];
+  const primaryIds = new Set(primaryCards.map((item) => item.id));
+  const altPool = buildStarterOverflowPool(ctx, shortLabel, primaryIds);
+  const allBatches = [primaryCards];
+  for (let i = 0; i < altPool.length; i += STARTER_CARD_LIMIT) {
+    const slice = altPool.slice(i, i + STARTER_CARD_LIMIT);
+    if (slice.length < STARTER_CARD_LIMIT) {
+      for (const fallback of primaryCards) {
+        if (slice.length >= STARTER_CARD_LIMIT) break;
+        if (!slice.some((item) => item.id === fallback.id)) slice.push(fallback);
+      }
+    }
+    allBatches.push(slice.map((item) => ({ kind: "question", ...item })));
+  }
+
+  const batchIndex = allBatches.length ? ((state.starterBatchIndex % allBatches.length) + allBatches.length) % allBatches.length : 0;
+  return {
+    tier: "active",
+    lead: "你可以这么问：",
+    canReroll: allBatches.length > 1,
+    cards: allBatches[batchIndex],
+  };
+}
+
+function dismissChatStarterCards({ immediate = false } = {}) {
+  const dock = $("chatStarterDock");
+  if (!dock) return;
+  const hostMessage = dock.closest(".message");
+  const cleanup = () => {
+    dock.remove();
+    hostMessage?.classList.remove("has-starter-guide");
+  };
+  if (immediate || prefersReducedMotion()) {
+    cleanup();
+    return;
+  }
+  if (dock.classList.contains("is-exiting")) return;
+  dock.classList.add("is-exiting");
+  window.setTimeout(cleanup, 160);
+}
+
+function renderChatStarterCards({ animate = false } = {}) {
+  const container = $("chatMessages");
+  if (!container || !state.hasLoaded) return;
+  if (hasActiveChatConversation()) {
+    dismissChatStarterCards({ immediate: true });
+    return;
+  }
+
+  const hostMessage = container.querySelector("[data-welcome-message]");
+  const hostBubble = hostMessage?.querySelector(".message-bubble");
+  if (!hostMessage || !hostBubble) return;
+
+  const isEmptyLedger = analysisTransactions().length === 0;
+  syncInitialWelcomeCopy(isEmptyLedger);
+
+  const model = buildChatStarterModel();
+  if (!model.cards.length) {
+    dismissChatStarterCards({ immediate: true });
+    return;
+  }
+
+  const existing = $("chatStarterDock");
+  const dock = document.createElement("div");
+  dock.id = "chatStarterDock";
+  dock.className = `chat-starter-dock is-tier-${model.tier}${animate ? " is-entering" : ""}`;
+  dock.setAttribute("role", "group");
+  dock.setAttribute("aria-label", "你可以这么问");
+
+  const rerollHtml = model.canReroll
+    ? `<button class="chat-starter-reroll" type="button" data-starter-reroll aria-label="换一批问题" title="换一批"${state.chatBusy ? " disabled" : ""}>${ph("arrows-clockwise")}<span>换一批</span></button>`
+    : "";
+
+  const itemsHtml = model.cards
+    .map((card, index) => {
+      const attrs =
+        card.kind === "action"
+          ? `data-starter-action="${escapeHtml(card.action)}"`
+          : `data-starter-question="${escapeHtml(card.question)}" data-starter-scoped="${card.scoped ? "1" : "0"}"`;
+      const ariaLabel = card.kind === "action" ? `${card.title}，${card.hook}` : card.question;
+      return `
+        <button
+          class="chat-starter-bubble${card.accent ? " is-accent" : ""}"
+          type="button"
+          data-starter-card="${escapeHtml(card.id)}"
+          ${attrs}
+          style="--starter-i:${index}"
+          aria-label="${escapeHtml(ariaLabel)}"
+          ${state.chatBusy ? "disabled" : ""}
+        >
+          <span class="chat-starter-bubble-icon" aria-hidden="true">${ph(card.icon || "sparkle")}</span>
+          <strong class="chat-starter-bubble-title">${escapeHtml(card.title)}</strong>
+          <span class="chat-starter-bubble-hook">${escapeHtml(card.hook)}</span>
+          <span class="chat-starter-bubble-arrow" aria-hidden="true">${ph("caret-right")}</span>
+        </button>
+      `;
+    })
+    .join("");
+
+  dock.innerHTML = `
+    <div class="chat-starter-lead">
+      <span class="chat-starter-lead-text">${escapeHtml(model.lead)}</span>
+      ${rerollHtml}
+    </div>
+    <div class="chat-starter-bubbles" data-card-count="${model.cards.length}">
+      ${itemsHtml}
+    </div>
+  `;
+
+  hostMessage.classList.add("has-starter-guide");
+  if (existing && hostBubble.contains(existing)) {
+    existing.replaceWith(dock);
+  } else {
+    existing?.remove();
+    hostBubble.appendChild(dock);
+  }
+  updateChatLatestButton();
 }
 
 function syncChatInputHeight(input = $("chatInput")) {
@@ -6682,13 +7179,16 @@ function clearChatSession() {
   if (state.voiceActive) cancelVoiceRecording();
   state.chatHistory = [];
   state.billDrafts.clear();
+  state.starterBatchIndex = 0;
   $("chatMessages").innerHTML = "";
   const resetMessage = addMessage(
     "agent",
     "会话面板已清空，我们再来聊点什么呢。",
     { save: false, reset: true },
   );
+  resetMessage.dataset.welcomeMessage = "reset";
   resetMessage.setAttribute("aria-label", "CFO Agent 会话状态提示");
+  renderChatStarterCards({ animate: true });
   const chatInput = $("chatInput");
   chatInput.value = "";
   syncChatInputHeight(chatInput);
@@ -7158,6 +7658,7 @@ async function askCfoAgent(question, history, { scoped = true, voiceEntry = fals
  */
 async function submitQuestion(question, { scoped = true, voiceEntry = false } = {}) {
   if (state.chatBusy) return;
+  dismissChatStarterCards({ immediate: true });
   setChatBusy(true);
   const priorHistory = [...state.chatHistory];
   const tagOptions = voiceEntry ? { periodTag: "语音" } : (scoped ? { periodTag: periodLabel(state.period) } : {});
@@ -7673,6 +8174,7 @@ function mountBillDraftNode(messageNode, rawDraft) {
 }
 
 function addBillDraftMessage(rawDraft) {
+  dismissChatStarterCards({ immediate: true });
   const placeholder = addMessage("agent", "正在准备账单卡片", { save: false, thinking: true });
   const draft = mountBillDraftNode(placeholder, rawDraft);
   followChatToLatest();
@@ -7915,6 +8417,42 @@ function wireBillDraftInteractions() {
   if (!container) return;
 
   container.addEventListener("click", (event) => {
+    const rerollBtn = event.target.closest("[data-starter-reroll]");
+    if (rerollBtn) {
+      if (state.chatBusy) return;
+      state.starterBatchIndex += 1;
+      renderChatStarterCards({ animate: true });
+      return;
+    }
+
+    const starterCard = event.target.closest("[data-starter-card]");
+    if (starterCard) {
+      if (state.chatBusy) return;
+      const action = starterCard.dataset.starterAction;
+      if (action === "voice") {
+        startVoiceRecording();
+        return;
+      }
+      if (action === "capture-full") {
+        openModal("captureModal", { captureMode: "full" });
+        return;
+      }
+      if (action === "capture") {
+        openModal("captureModal", { captureMode: "quick" });
+        return;
+      }
+      if (action === "budget") {
+        openModal("budgetModal");
+        return;
+      }
+      const starterQuestion = starterCard.dataset.starterQuestion;
+      if (starterQuestion) {
+        const scoped = starterCard.dataset.starterScoped !== "0";
+        submitQuestion(starterQuestion, { scoped });
+      }
+      return;
+    }
+
     const evidenceTrigger = event.target.closest("[data-open-tx-evidence]");
     if (evidenceTrigger) {
       openEvidence(evidenceTrigger.dataset.openTxEvidence, evidenceTrigger);
@@ -8761,6 +9299,7 @@ function renderAll() {
   // 快捷提问的文案吃当前作用域：「试试问」要按新数据重抽，「我的」里跟随时段的那些
   // 也要换时间状语。（旧的 AI 推荐挂在 boot 上，同步完邮件不刷新页面就不会更新。）
   renderPromptRail();
+  renderChatStarterCards();
   renderHeader();
   renderMetrics();
   renderHeroBudget();
@@ -8991,6 +9530,8 @@ function jumpToNaturalPeriod(unit, offset = 0, options = {}) {
   state.lastPresetPeriod = unit;
   state.lastPresetOffset = safeOffset;
   state.merchantFocus = "";
+  state.categoryStackExpanded = false;
+  state.starterBatchIndex = 0;
   state.ledgerPage = 1;
   const slotDir =
     options.animateSlot !== undefined
@@ -9042,6 +9583,8 @@ function applyCustomRange(range, options = {}) {
   state.customRange = end < start ? { start: end, end: start } : { start, end };
   state.period = "custom";
   state.merchantFocus = "";
+  state.categoryStackExpanded = false;
+  state.starterBatchIndex = 0;
   state.ledgerPage = 1;
   syncPeriodButtons();
   updateQuickPrompts();
@@ -10384,6 +10927,22 @@ function wireInteractions() {
   });
 
   $("categoryStack").addEventListener("click", (event) => {
+    const toggle = event.target.closest("[data-category-stack-toggle]");
+    if (toggle) {
+      const fromFoot = toggle.dataset.categoryStackToggle === "foot";
+      state.categoryStackExpanded = fromFoot ? false : !state.categoryStackExpanded;
+      syncCategoryStackOverflowState();
+      if (fromFoot) {
+        const overflow = toggle.closest(".category-stack-overflow");
+        if (overflow && overflow.getBoundingClientRect().top < 84) {
+          overflow.scrollIntoView({
+            behavior: prefersReducedMotion() ? "auto" : "smooth",
+            block: "nearest",
+          });
+        }
+      }
+      return;
+    }
     const row = event.target.closest("[data-category-jump]");
     if (!row) return;
     const category = row.dataset.categoryJump;
@@ -10802,7 +11361,8 @@ async function boot() {
   window.cfoDataReady = dataReady;
 
   const owner = ownerName();
-  addMessage("agent", `${owner ? `${owner}，` : ""}账本已经准备好了，你可以来咨询任何一笔消费，尽管来问吧🤗`);
+  const initialWelcome = addMessage("agent", `${owner ? `${owner}，` : ""}账本已经准备好了，你可以来咨询任何一笔消费，尽管来问吧🤗`);
+  initialWelcome.dataset.welcomeMessage = "initial";
   wireInteractions();
   window.initCfoMotion?.();
   await dataReady;
