@@ -13820,7 +13820,7 @@ body.chat-expanded-open .toast-region {
     font-size: clamp(52px, 19vw, 84px);
   }
 
-  /* 窄屏收一点字距，"让每一笔，都变成更好的选择" 保持单行 */
+  /* 窄屏收一点字距，"让每一笔消费，都变成更好的选择" 保持单行 */
   .opening-tagline {
     font-size: clamp(15px, 4.2vw, 19px);
     letter-spacing: 0.14em;
