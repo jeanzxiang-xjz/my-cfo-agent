@@ -72,7 +72,7 @@ function OpeningOverlay() {
                 <i>CFO</i>
               </span>
             </div>
-            <p className="opening-tagline">让每一笔，都变成更好的选择</p>
+            <p className="opening-tagline">让每一笔消费，都变成更好的选择</p>
             <span className="opening-scan" aria-hidden="true" />
             <p className="opening-subline">一个会记录、会分析、会提醒你的私人 CFO Agent</p>
           </div>
