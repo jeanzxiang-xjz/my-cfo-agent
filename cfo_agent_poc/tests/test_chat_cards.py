@@ -180,6 +180,205 @@ class ChatCardsSynthesisTests(unittest.TestCase):
             [],
         )
 
+    def test_week_budget_question_with_month_tool_trace_aligns_to_week(self) -> None:
+        """复现截图 bug：问“这周预算...月底会超吗”但工具只查了整月，卡片必须对齐到本周。"""
+        with server.use_ledger(self.ledger):
+            # 2026-10-18 是周日，本周 = 2026-10-12 ~ 2026-10-19（合计 186 元）
+            # 本月再多加一笔月初支出，确保月总额 (386) != 周总额 (186)
+            conn = sqlite3.connect(self.db_path)
+            conn.execute(
+                "insert into transactions values (?, ?, 'success', 'outflow', ?, ?, ?, ?, ?, 'wechat')",
+                ("tx-early-oct", "2026-10-03T12:00:00", 200.0, "shopping", "商场", "衣服", "购物"),
+            )
+            conn.commit()
+            conn.close()
+            oct_res = server._tool_query_spending_summary({
+                "start_date": "2026-10-01T00:00:00",
+                "end_date": "2026-11-01T00:00:00",
+                "group_by": "category",
+            })
+            trace = [
+                {
+                    "name": "query_spending_summary",
+                    "args": {"start_date": "2026-10-01T00:00:00", "end_date": "2026-11-01T00:00:00", "group_by": "category"},
+                    "result": oct_res,
+                }
+            ]
+            orientation = server.get_orientation_context(
+                "custom",
+                {"week": 300, "month": 500},
+                {"start": "2026-10-12", "end": "2026-10-18"},
+            )
+            cards = chat_cards.synthesize_chat_cards(
+                message="这周预算使用率是多少？按现在节奏月底会超吗，每天还能花多少？",
+                period="week",
+                orientation={**orientation, "current_period_label": "本周"},
+                budgets={"week": 300, "month": 500},
+                tool_trace=trace,
+                drafts=[],
+                now_dt=self.now_dt,
+                query_spending_summary=server._tool_query_spending_summary,
+                search_transactions=server._tool_search_transactions,
+                query_lifestyle_health_signals=server._tool_query_lifestyle_health_signals,
+            )
+        self.assertEqual(len(cards), 1)
+        card = cards[0]
+        self.assertEqual(card["type"], "budget_pace")
+        self.assertEqual(card["title"], "周预算进度")
+        self.assertEqual(card["period_label"], "10/12–10/18")
+        self.assertEqual(card["spent_cny"], 186.0)
+        self.assertEqual(card["limit_cny"], 300.0)
+        self.assertEqual(card["usage_pct"], 62.0)
+        self.assertEqual(card["status"], "healthy")
+
+    def test_budget_question_with_two_tool_ranges_does_not_turn_into_comparison(self) -> None:
+        """问周预算+月底且模型同时查了本周与本月，不应误判为跨期对比卡。"""
+        with server.use_ledger(self.ledger):
+            week_res = server._tool_query_spending_summary({
+                "start_date": "2026-10-12T00:00:00",
+                "end_date": "2026-10-19T00:00:00",
+                "group_by": "category",
+            })
+            month_res = server._tool_query_spending_summary({
+                "start_date": "2026-10-01T00:00:00",
+                "end_date": "2026-11-01T00:00:00",
+                "group_by": "category",
+            })
+            trace = [
+                {
+                    "name": "query_spending_summary",
+                    "args": {"start_date": "2026-10-12T00:00:00", "end_date": "2026-10-19T00:00:00", "group_by": "category"},
+                    "result": week_res,
+                },
+                {
+                    "name": "query_spending_summary",
+                    "args": {"start_date": "2026-10-01T00:00:00", "end_date": "2026-11-01T00:00:00", "group_by": "category"},
+                    "result": month_res,
+                },
+            ]
+            cards = self._synthesize(
+                "这周预算使用率是多少？按现在节奏月底会超吗",
+                period="week",
+                budgets={"week": 300, "month": 500},
+                tool_trace=trace,
+            )
+        self.assertEqual(len(cards), 1)
+        self.assertEqual(cards[0]["type"], "budget_pace")
+        self.assertEqual(cards[0]["title"], "周预算进度")
+        self.assertEqual(cards[0]["spent_cny"], 186.0)
+        self.assertEqual(cards[0]["period_label"], "10/12–10/18")
+
+    def test_historical_month_budget_uses_range_days_not_today(self) -> None:
+        """在月视图问上月预算，应保留 9 月支出并用 30/30 天计算预测，而非误用 10/18 进度。"""
+        with server.use_ledger(self.ledger):
+            sep_res = server._tool_query_spending_summary({
+                "start_date": "2026-09-01T00:00:00",
+                "end_date": "2026-10-01T00:00:00",
+                "group_by": "category",
+            })
+            trace = [
+                {
+                    "name": "query_spending_summary",
+                    "args": {"start_date": "2026-09-01T00:00:00", "end_date": "2026-10-01T00:00:00", "group_by": "category"},
+                    "result": sep_res,
+                }
+            ]
+            cards = self._synthesize(
+                "上个月预算执行怎么样？",
+                period="month",
+                budgets={"month": 100},
+                tool_trace=trace,
+            )
+        self.assertEqual(len(cards), 1)
+        card = cards[0]
+        self.assertEqual(card["type"], "budget_pace")
+        self.assertEqual(card["period_label"], "09/01–09/30")
+        self.assertEqual(card["spent_cny"], 150.0)
+        projected = next(m for m in card["metrics"] if m["label"] == "按节奏预计")
+        self.assertEqual(projected["value"], 150.0)
+
+    def test_single_range_overview_uses_inferred_period_for_budget_and_daily_avg(self) -> None:
+        """在周视图问“上个月花在哪了”，迷你预算条和日均必须按 9 月（30 天+月预算）算。"""
+        with server.use_ledger(self.ledger):
+            sep_res = server._tool_query_spending_summary({
+                "start_date": "2026-09-01T00:00:00",
+                "end_date": "2026-10-01T00:00:00",
+                "group_by": "category",
+            })
+            trace = [
+                {
+                    "name": "query_spending_summary",
+                    "args": {"start_date": "2026-09-01T00:00:00", "end_date": "2026-10-01T00:00:00", "group_by": "category"},
+                    "result": sep_res,
+                }
+            ]
+            cards = self._synthesize(
+                "上个月花在哪了？",
+                period="week",
+                budgets={"week": 100, "month": 600},
+                tool_trace=trace,
+            )
+        self.assertEqual(len(cards), 1)
+        card = cards[0]
+        self.assertEqual(card["type"], "spending_overview")
+        self.assertEqual(card["budget"]["label"], "月预算")
+        self.assertEqual(card["budget"]["limit_cny"], 600.0)
+        self.assertEqual(card["budget"]["usage_pct"], 25.0)
+        daily_avg = next(m for m in card["metrics"] if m["label"] == "日均支出")
+        self.assertEqual(daily_avg["value"], 5.0)
+
+    def test_spotlight_requires_both_start_and_end_match_for_share_and_title(self) -> None:
+        """搜索区间与当前 UI 区间 start_date 相同但 end_date 不同时，不得误用本期总额或标题。"""
+        with server.use_ledger(self.ledger):
+            txs = server._tool_search_transactions({
+                "start_date": "2026-09-01T00:00:00",
+                "end_date": "2026-09-14T00:00:00",
+                "sort_by": "amount_desc",
+                "limit": 5,
+            })
+            trace = [
+                {
+                    "name": "search_transactions",
+                    "args": {
+                        "start_date": "2026-09-01T00:00:00",
+                        "end_date": "2026-09-14T00:00:00",
+                        "sort_by": "amount_desc",
+                        "limit": 5,
+                    },
+                    "result": txs,
+                }
+            ]
+            orientation = server.get_orientation_context(
+                "custom",
+                {},
+                {"start": "2026-09-01", "end": "2026-09-30"},
+            )
+            cards = chat_cards.synthesize_chat_cards(
+                message="最大支出是什么？",
+                period="month",
+                orientation={**orientation, "current_period_label": "9月"},
+                budgets={},
+                tool_trace=trace,
+                drafts=[],
+                now_dt=self.now_dt,
+                query_spending_summary=server._tool_query_spending_summary,
+                search_transactions=server._tool_search_transactions,
+                query_lifestyle_health_signals=server._tool_query_lifestyle_health_signals,
+            )
+        self.assertEqual(len(cards), 1)
+        card = cards[0]
+        self.assertEqual(card["type"], "transaction_spotlight")
+        self.assertEqual(card["title"], "09/01–09/13最大支出")
+        self.assertIsNone(card["summary"]["share_pct"])
+
+    def test_frontend_budget_card_displays_period_label_and_dynamic_horizon(self) -> None:
+        controller = (WEB_APP_DIR / "src" / "legacy-controller.js").read_text(encoding="utf-8")
+        self.assertIn("const paceHorizon = state.period === \"week\" ? \"\" : state.period === \"year\" ? \"年底\" : \"月底\";", controller)
+        self.assertIn("按现在节奏${paceHorizon}会超吗", controller)
+        budget_fn = controller[controller.index("function renderBudgetPaceCardHtml(") :]
+        configured_header = budget_fn[budget_fn.index("cfo-status-badge") - 260 : budget_fn.index("cfo-status-badge")]
+        self.assertIn("card.period_label", configured_header)
+
 
 if __name__ == "__main__":
     unittest.main()

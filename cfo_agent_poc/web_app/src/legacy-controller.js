@@ -6904,6 +6904,7 @@ function buildChatStarterModel() {
       ? scopedTransactions(state.period, state.periodOffset - 1)
       : [];
   const prevLabel = state.period === "week" ? "上周" : state.period === "year" ? "去年" : "上月";
+  const paceHorizon = state.period === "week" ? "" : state.period === "year" ? "年底" : "月底";
 
   const slot1 =
     ctx.inProgress && ctx.budget > 0
@@ -6923,7 +6924,7 @@ function buildChatStarterModel() {
             icon: "chart-line-up",
             title: `${shortLabel}预算还稳吗？`,
             hook: "算算每天还能花多少",
-            question: `${ctx.span}预算使用率是多少？按现在节奏月底会超吗，每天还能花多少？`,
+            question: `${ctx.span}预算使用率是多少？按现在节奏${paceHorizon}会超吗，每天还能花多少？`,
             scoped: true,
           }
       : {
@@ -7289,7 +7290,10 @@ function renderBudgetPaceCardHtml(card) {
   return `
     <section class="cfo-card cfo-card-budget is-${escapeHtml(status)}" aria-label="${escapeHtml(card.title || "预算进度")}">
       <header class="cfo-card-head">
-        <h3>${escapeHtml(card.title || "预算进度")}</h3>
+        <div class="cfo-card-head-left">
+          <h3>${escapeHtml(card.title || "预算进度")}</h3>
+          ${card.period_label ? `<span class="cfo-card-pill">${escapeHtml(card.period_label)}</span>` : ""}
+        </div>
         <span class="cfo-status-badge is-${escapeHtml(status)}">${escapeHtml(statusLabel)}</span>
       </header>
       <div class="cfo-budget-hero">

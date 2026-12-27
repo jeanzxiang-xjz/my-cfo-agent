@@ -162,9 +162,92 @@ def _format_range_label(start_str: str | None, end_str: str | None, fallback: st
     return f"{start_d.year}/{start_d.month:02d}–{inclusive_end.year}/{inclusive_end.month:02d}"
 
 
+def _range_bounds(period_range: dict | None) -> tuple[date | None, date | None]:
+    start_d = _parse_iso_date((period_range or {}).get("start"))
+    end_d = _parse_iso_date((period_range or {}).get("end"))
+    if start_d and end_d and start_d.year > 1971 and end_d > start_d:
+        return start_d, end_d
+    return None, None
+
+
+def _infer_period_from_range(period_range: dict | None) -> str | None:
+    """严格从半开区间 [start, end) 反推自然周期；无法精确匹配时返回 None。"""
+    start_d, end_d = _range_bounds(period_range)
+    if not start_d or not end_d:
+        return None
+    span = (end_d - start_d).days
+    if span == 1:
+        return "today"
+    if span == 7 and start_d.isoweekday() == 1:
+        return "week"
+    next_month = (start_d.replace(day=28) + timedelta(days=4)).replace(day=1)
+    if start_d.day == 1 and end_d == next_month:
+        return "month"
+    if start_d.month == 1 and start_d.day == 1 and end_d == date(start_d.year + 1, 1, 1):
+        return "year"
+    return None
+
+
+def _ranges_match(left: dict | None, right: dict | None) -> bool:
+    l_start, l_end = _range_bounds(left)
+    r_start, r_end = _range_bounds(right)
+    return bool(l_start and r_start and l_start == r_start and l_end == r_end)
+
+
+def _canonical_budget_range(budget_key: str, now_dt: datetime) -> tuple[dict, str]:
+    """返回 budget_key 对应的当前自然周期半开区间与中文标签。"""
+    today_start = now_dt.replace(hour=0, minute=0, second=0, microsecond=0)
+    if budget_key == "day":
+        return (
+            {
+                "start": today_start.isoformat(timespec="seconds"),
+                "end": (today_start + timedelta(days=1)).isoformat(timespec="seconds"),
+            },
+            "今日",
+        )
+    if budget_key == "week":
+        week_start = today_start - timedelta(days=today_start.isoweekday() - 1)
+        return (
+            {
+                "start": week_start.isoformat(timespec="seconds"),
+                "end": (week_start + timedelta(days=7)).isoformat(timespec="seconds"),
+            },
+            "本周",
+        )
+    if budget_key == "year":
+        year_start = today_start.replace(month=1, day=1)
+        next_year = year_start.replace(year=year_start.year + 1)
+        return (
+            {
+                "start": year_start.isoformat(timespec="seconds"),
+                "end": next_year.isoformat(timespec="seconds"),
+            },
+            "今年",
+        )
+    month_start = today_start.replace(day=1)
+    next_month = (month_start.replace(day=28) + timedelta(days=4)).replace(day=1)
+    return (
+        {
+            "start": month_start.isoformat(timespec="seconds"),
+            "end": next_month.isoformat(timespec="seconds"),
+        },
+        "本月",
+    )
+
+
 def _elapsed_and_total_days(period: str, period_range: dict | None, now_dt: datetime) -> tuple[int, int]:
-    """计算区间已过天数和总天数，用于日均消费与日均可用预算估算。"""
+    """计算区间已过天数和总天数，优先严格基于 period_range，避免历史区间误用今天进度。"""
     today = now_dt.date()
+    start_d, end_d = _range_bounds(period_range)
+    if start_d and end_d:
+        total_days = max(1, (end_d - start_d).days)
+        inclusive_end = end_d - timedelta(days=1)
+        if today < start_d:
+            return 1, total_days
+        if today >= inclusive_end:
+            return total_days, total_days
+        return min((today - start_d).days + 1, total_days), total_days
+
     if period == "today":
         return 1, 1
     if period == "week":
@@ -176,15 +259,6 @@ def _elapsed_and_total_days(period: str, period_range: dict | None, now_dt: date
         year_start = date(today.year, 1, 1)
         total_days = 366 if calendar.isleap(today.year) else 365
         return max(1, (today - year_start).days + 1), total_days
-
-    start_d = _parse_iso_date((period_range or {}).get("start"))
-    end_d = _parse_iso_date((period_range or {}).get("end"))
-    if start_d and end_d and start_d.year > 1971 and end_d > start_d:
-        total_days = max(1, (end_d - start_d).days)
-        inclusive_end = end_d - timedelta(days=1)
-        effective_end = min(today, inclusive_end)
-        elapsed = max(1, (effective_end - start_d).days + 1) if effective_end >= start_d else 1
-        return min(elapsed, total_days), total_days
     return 1, 1
 
 
@@ -294,10 +368,12 @@ def build_spending_overview_card(
             {"label": "笔均支出", "value": _round2(total / count), "format": "currency", "tone": "muted"}
         )
 
-    # 迷你预算进度条（仅在当前周期有对应预算时附带）
+    # 迷你预算进度条：严格按数据实际区间 period_range 推断周期，避免 UI 周期与工具区间错配
     budget_block = None
     budget_key_map = {"today": "day", "week": "week", "month": "month", "year": "year"}
-    b_key = budget_key_map.get(period)
+    start_d, end_d = _range_bounds(period_range)
+    effective_period = _infer_period_from_range(period_range) if (start_d and end_d) else period
+    b_key = budget_key_map.get(effective_period or "")
     if b_key == "year":
         b_limit = _annual_budget_from_month(budgets)
     else:
@@ -450,7 +526,11 @@ def build_budget_pace_card(
         "version": CARD_SCHEMA_VERSION,
         "type": "budget_pace",
         "title": f"{scope_label}进度",
-        "period_label": period_label,
+        "period_label": _format_range_label(
+            (period_range or {}).get("start"),
+            (period_range or {}).get("end"),
+            fallback=period_label,
+        ) or period_label,
         "configured": True,
         "status": status,
         "usage_pct": usage_pct,
@@ -753,7 +833,85 @@ def synthesize_chat_cards(
         if t.get("name") == "query_lifestyle_health_signals" and isinstance(t.get("result"), dict) and "error" not in t["result"]
     ]
 
+    # 统一预算卡对齐助手：保证分子（支出/分类）、分母（预算上限）、天数和标签严格来自同一个时间窗口
+    def _build_aligned_budget_card(
+        *,
+        candidate_range: dict | None = None,
+        candidate_label: str = "",
+        candidate_total: dict | None = None,
+        candidate_rows: list[dict] | None = None,
+    ) -> dict:
+        budget_key, _ = _resolve_budget_scope(period, budgets, message)
+        budget_key = budget_key or "month"
+        target_period = {"day": "today", "week": "week", "month": "month", "year": "year"}.get(budget_key, period)
+
+        if candidate_range and _infer_period_from_range(candidate_range) == target_period:
+            b_range = candidate_range
+            b_label = candidate_label or _format_range_label(b_range.get("start"), b_range.get("end"), period_label)
+            tot = candidate_total or {}
+            b_spent = _round2(tot.get("total_outflow_cny"))
+            b_cnt = int(tot.get("outflow_transaction_count") or 0)
+            b_max = _round2(tot.get("max_single_outflow_cny"))
+            b_rows = candidate_rows or []
+        else:
+            canon_range, canon_label = _canonical_budget_range(budget_key, now_dt)
+            matched_trace = None
+            for (r_s, r_e), r_d in by_range.items():
+                if _ranges_match({"start": r_s, "end": r_e}, canon_range):
+                    matched_trace = r_d
+                    break
+            if matched_trace is not None:
+                b_range = canon_range
+                b_label = canon_label
+                tot = matched_trace.get("total") or {}
+                b_rows = matched_trace.get("category_rows") or []
+                if not b_rows:
+                    fetched = query_spending_summary({
+                        "start_date": b_range["start"],
+                        "end_date": b_range["end"],
+                        "group_by": "category",
+                    })
+                    if "error" not in fetched:
+                        b_rows = fetched.get("rows") or []
+                b_spent = _round2(tot.get("total_outflow_cny"))
+                b_cnt = int(tot.get("outflow_transaction_count") or 0)
+                b_max = _round2(tot.get("max_single_outflow_cny"))
+            elif _ranges_match(period_range, canon_range):
+                b_range = period_range
+                b_label = period_label
+                b_spent = _round2(cur_summary.get("total_outflow_cny"))
+                b_cnt = int(cur_summary.get("outflow_transaction_count") or 0)
+                b_max = _round2(cur_summary.get("max_single_outflow_cny"))
+                b_rows = cur_summary.get("top_categories") or []
+            else:
+                b_range = canon_range
+                b_label = canon_label
+                fetched = query_spending_summary({
+                    "start_date": b_range["start"],
+                    "end_date": b_range["end"],
+                    "group_by": "category",
+                })
+                f_tot = fetched.get("total") or {} if "error" not in fetched else {}
+                b_spent = _round2(f_tot.get("total_outflow_cny"))
+                b_cnt = int(f_tot.get("outflow_transaction_count") or 0)
+                b_max = _round2(f_tot.get("max_single_outflow_cny"))
+                b_rows = fetched.get("rows") or [] if "error" not in fetched else []
+
+        return build_budget_pace_card(
+            period=target_period,
+            period_label=b_label,
+            period_range=b_range,
+            spent_cny=b_spent,
+            tx_count=b_cnt,
+            max_single=b_max,
+            rows=b_rows,
+            budgets=budgets,
+            message=message,
+            now_dt=now_dt,
+        )
+
     # 1A. 跨周期对比：模型对两个不同时间区间调用了 query_spending_summary
+    #     若属于预算追问且未表达对比意图，则不误判为对比卡，交由后续预算卡对齐逻辑处理
     by_range: dict[tuple[str, str], dict] = {}
     for call in summary_calls:
         args = call.get("args") or {}
@@ -766,7 +924,7 @@ def synthesize_chat_cards(
         if res.get("group_by") == "category":
             bucket["category_rows"] = res.get("rows") or []
 
-    if len(by_range) >= 2:
+    if len(by_range) >= 2 and (_has_any(message, COMPARISON_KEYWORDS) or not _has_any(message, BUDGET_KEYWORDS)):
         sorted_ranges = sorted(by_range.items(), key=lambda pair: pair[0][0])
         (prev_key, prev_data), (cur_key, cur_data) = sorted_ranges[-2], sorted_ranges[-1]
         if not cur_data["category_rows"]:
@@ -828,8 +986,15 @@ def synthesize_chat_cards(
         if txs:
             kw = str(s_args.get("keyword") or "").strip()
             cat_id = str(s_args.get("category") or "").strip()
+            s_start = str(s_args.get("start_date") or "")
+            s_end = str(s_args.get("end_date") or "")
+            lbl = _format_range_label(s_start, s_end, period_label)
+            is_same_period = (not s_start and not s_end) or _ranges_match(
+                {"start": s_start, "end": s_end},
+                period_range,
+            )
             if _has_any(message, LARGEST_KEYWORDS):
-                card_title = f"{period_label}最大支出"
+                card_title = f"{period_label if is_same_period else lbl}最大支出"
             elif kw:
                 card_title = f"「{kw}」消费明细"
             elif cat_id:
@@ -837,12 +1002,7 @@ def synthesize_chat_cards(
                 card_title = f"「{cat_name}」消费明细"
             else:
                 card_title = "账单明细"
-            lbl = _format_range_label(s_args.get("start_date"), s_args.get("end_date"), period_label)
-            same_period_total = (
-                _round2(cur_summary.get("total_outflow_cny"))
-                if not s_args.get("start_date") or str(s_args.get("start_date"))[:10] == str(period_range.get("start"))[:10]
-                else 0.0
-            )
+            same_period_total = _round2(cur_summary.get("total_outflow_cny")) if is_same_period else 0.0
             card = build_transaction_spotlight_card(
                 title=card_title,
                 period_label=lbl,
@@ -867,22 +1027,16 @@ def synthesize_chat_cards(
         r_label = _format_range_label(r_start, r_end, period_label)
         if _has_any(message, BUDGET_KEYWORDS):
             return [
-                build_budget_pace_card(
-                    period=period,
-                    period_label=r_label,
-                    period_range={"start": r_start, "end": r_end},
-                    spent_cny=_round2(tot.get("total_outflow_cny")),
-                    tx_count=int(tot.get("outflow_transaction_count") or 0),
-                    max_single=_round2(tot.get("max_single_outflow_cny")),
-                    rows=rows,
-                    budgets=budgets,
-                    message=message,
-                    now_dt=now_dt,
+                _build_aligned_budget_card(
+                    candidate_range={"start": r_start, "end": r_end},
+                    candidate_label=r_label,
+                    candidate_total=tot,
+                    candidate_rows=rows,
                 )
             ]
         return [
             build_spending_overview_card(
-                period=period,
+                period=_infer_period_from_range({"start": r_start, "end": r_end}) or "",
                 period_label=r_label,
                 period_range={"start": r_start, "end": r_end},
                 total_outflow=_round2(tot.get("total_outflow_cny")),
@@ -898,71 +1052,7 @@ def synthesize_chat_cards(
     # ---------------- 2. 零工具快速通道（模型直接读 orientation 或 Demo 模式） ----------------
     # 2A. 预算与节奏类提问
     if _has_any(message, BUDGET_KEYWORDS):
-        budget_key, _ = _resolve_budget_scope(period, budgets, message)
-        target_period = {"day": "today", "week": "week", "month": "month", "year": "year"}.get(budget_key or "", period)
-        # 若用户问的是与当前 UI 周期相同的预算，直接复用 orientation；否则仅查询对应预算周期
-        if target_period == period:
-            b_spent = _round2(cur_summary.get("total_outflow_cny"))
-            b_cnt = int(cur_summary.get("outflow_transaction_count") or 0)
-            b_max = _round2(cur_summary.get("max_single_outflow_cny"))
-            b_rows = cur_summary.get("top_categories") or []
-            b_label = period_label
-            b_range = period_range
-        else:
-            today_start = now_dt.replace(hour=0, minute=0, second=0, microsecond=0)
-            if target_period == "today":
-                b_range = {
-                    "start": today_start.isoformat(timespec="seconds"),
-                    "end": (today_start + timedelta(days=1)).isoformat(timespec="seconds"),
-                }
-                b_label = "今日"
-            elif target_period == "week":
-                week_start = today_start - timedelta(days=today_start.isoweekday() - 1)
-                b_range = {
-                    "start": week_start.isoformat(timespec="seconds"),
-                    "end": (week_start + timedelta(days=7)).isoformat(timespec="seconds"),
-                }
-                b_label = "本周"
-            elif target_period == "year":
-                year_start = today_start.replace(month=1, day=1)
-                next_year = year_start.replace(year=year_start.year + 1)
-                b_range = {
-                    "start": year_start.isoformat(timespec="seconds"),
-                    "end": next_year.isoformat(timespec="seconds"),
-                }
-                b_label = "今年"
-            else:
-                month_start = today_start.replace(day=1)
-                next_month = (month_start.replace(day=28) + timedelta(days=4)).replace(day=1)
-                b_range = {
-                    "start": month_start.isoformat(timespec="seconds"),
-                    "end": next_month.isoformat(timespec="seconds"),
-                }
-                b_label = "本月"
-            fetched = query_spending_summary({
-                "start_date": b_range["start"],
-                "end_date": b_range["end"],
-                "group_by": "category",
-            })
-            f_tot = fetched.get("total") or {} if "error" not in fetched else {}
-            b_spent = _round2(f_tot.get("total_outflow_cny"))
-            b_cnt = int(f_tot.get("outflow_transaction_count") or 0)
-            b_max = _round2(f_tot.get("max_single_outflow_cny"))
-            b_rows = fetched.get("rows") or [] if "error" not in fetched else []
-        return [
-            build_budget_pace_card(
-                period=target_period,
-                period_label=b_label,
-                period_range=b_range,
-                spent_cny=b_spent,
-                tx_count=b_cnt,
-                max_single=b_max,
-                rows=b_rows,
-                budgets=budgets,
-                message=message,
-                now_dt=now_dt,
-            )
-        ]
+        return [_build_aligned_budget_card()]
 
     # 2B. 跨期对比提问（Demo 模式或未触发工具时的快速对比兜底）
     if _has_any(message, COMPARISON_KEYWORDS) and period in {"today", "week", "month", "year"}:

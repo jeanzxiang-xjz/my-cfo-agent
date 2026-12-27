@@ -4471,6 +4471,13 @@ svg.ph.chat-sync-icon .s {
   min-width: 0;
 }
 
+.cfo-card-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
 .cfo-card-head h3 {
   margin: 0;
   min-width: 0;
