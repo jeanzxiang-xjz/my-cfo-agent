@@ -1013,7 +1013,7 @@ body.is-scrolled .rail {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: var(--sp-4);
+  gap: var(--sp-3);
   min-width: 0;
 }
 
@@ -1022,6 +1022,7 @@ body.is-scrolled .rail {
   position: relative;
   display: inline-flex;
   align-items: center;
+  height: 36px;
   padding: 3px;
   border: 1px solid var(--line);
   border-radius: var(--r-md);
@@ -1093,8 +1094,8 @@ body.is-scrolled .rail {
   position: relative;
   z-index: 1;
   width: 1px;
-  height: 15px;
-  margin: 0 4px;
+  height: 14px;
+  margin: 0 3px;
   flex: none;
   background: var(--line);
 }
@@ -1195,7 +1196,7 @@ body.is-scrolled .rail {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 0 4px;
+  padding: 0 2px;
   border-radius: var(--r-sm);
   color: var(--text);
   font-size: var(--fs-sm);
@@ -1290,19 +1291,24 @@ body.is-scrolled .rail {
 }
 
 .rail-actions {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: var(--sp-1);
-  padding-left: var(--sp-4);
-  border-left: 1px solid var(--line);
+  gap: 2px;
+  height: 36px;
+  padding: 3px;
+  flex: none;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--ink-2);
+  box-shadow: var(--edge);
 }
 
 .rail-action {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 32px;
-  padding: 0 var(--sp-3);
+  height: 28px;
+  padding: 0 11px;
   border-radius: var(--r-sm);
   color: var(--muted);
   font-size: var(--fs-sm);
@@ -13517,10 +13523,15 @@ body.chat-expanded-open .toast-region {
     grid-template-columns: auto minmax(0, 1fr);
   }
 
+  .rail-nav {
+    justify-self: end;
+    margin-right: calc(var(--sp-3) * -1);
+  }
+
   .rail-tail {
     grid-column: 1 / -1;
     justify-content: space-between;
-    padding-bottom: 6px;
+    padding-bottom: 0;
   }
 
   .ledger-table th:nth-child(4),
@@ -13848,6 +13859,7 @@ body.chat-expanded-open .toast-region {
   .rail-nav {
     justify-self: end;
     gap: 2px;
+    margin-right: -9px;
   }
 
   .nav-item {
@@ -13861,22 +13873,25 @@ body.chat-expanded-open .toast-region {
   }
 
   .rail-tail {
-    gap: 6px;
+    gap: var(--sp-2);
+    padding-bottom: 0;
   }
 
-  /* 手机端右侧三枚功能收为扁平纯图标，给时间舱留足空间：375px+ 直接展示与桌面端完全一致的完整周期文案（如 12/21–12/27、2026年12月） */
+  /* 手机端时间舱与右侧操作舱共用同一套 36px 胶囊骨架，左右边界严格对齐顶栏 gutter，避免左重右轻与过度拉长 */
   .period-control {
     flex: 1 1 auto;
     min-width: 0;
-    max-width: 340px;
+    max-width: 248px;
+    height: 36px;
+    padding: 3px;
   }
 
   .period-units {
-    grid-template-columns: repeat(4, 25px);
+    grid-template-columns: repeat(4, 26px);
   }
 
   .period-thumb {
-    width: 25px;
+    width: 26px;
   }
 
   .period-btn-all-suffix {
@@ -13888,6 +13903,7 @@ body.chat-expanded-open .toast-region {
   }
 
   .period-divider {
+    height: 14px;
     margin: 0 2px;
   }
 
@@ -13930,19 +13946,26 @@ body.chat-expanded-open .toast-region {
     flex: 1;
   }
 
+  /* 右侧三枚功能收进与时间舱同高、同边框、同圆角的独立图标舱（文字裁剪供读屏读取） */
   .rail-actions {
-    flex: none;
+    flex: 0 0 auto;
+    display: grid;
+    grid-template-columns: repeat(3, 32px);
     gap: 2px;
-    padding-left: 0;
-    border-left: 0;
+    height: 36px;
+    padding: 3px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--ink-2);
+    box-shadow: var(--edge);
   }
 
-  /* 手机端「趋势 / 预算 / 账户」收为扁平纯图标（文字裁剪供读屏读取），为左侧时间舱让出充足宽度 */
   .rail-action {
-    width: 30px;
-    height: 32px;
+    width: 100%;
+    height: 28px;
     padding: 0;
     justify-content: center;
+    border-radius: var(--r-sm);
   }
 
   .rail-action svg {
@@ -13957,6 +13980,53 @@ body.chat-expanded-open .toast-region {
     overflow: hidden;
     clip-path: inset(50%);
   }
+}
+
+@media (min-width: 410px) and (max-width: 720px) {
+  .period-slot-edge,
+  .period-step-btn,
+  .period-custom-mark {
+    width: 18px;
+  }
+
+  .rail-actions {
+    grid-template-columns: repeat(3, 36px);
+  }
+}
+
+@media (max-width: 374px) {
+  .rail-tail {
+    gap: 6px;
+  }
+
+  .period-units {
+    grid-template-columns: repeat(4, 24px);
+  }
+
+  .period-thumb {
+    width: 24px;
+  }
+
+  .period-divider {
+    margin: 0 2px;
+  }
+
+  .period-slot-edge,
+  .period-step-btn,
+  .period-custom-mark {
+    width: 15px;
+  }
+
+  .period-trigger {
+    font-size: 0.72rem;
+  }
+
+  .rail-actions {
+    grid-template-columns: repeat(3, 30px);
+  }
+}
+
+@media (max-width: 720px) {
 
   .hero-chat {
     height: min(52dvh, 420px);
