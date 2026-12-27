@@ -1,7 +1,7 @@
 """一体式联动时间舱与跨年金融卡片契约测试。
 
 锁住本次跨年时间选择器升级的几条核心规则：
-1. 顶栏主粒度收敛为「周 · 月 · 年 · 全」，不再在顶栏展示凌晨易归零的「日」按钮，初始默认落点为「本月」。
+1. 顶栏主粒度收敛为「周 · 月 · 年 · 全」，不再在顶栏展示凌晨易归零的「日」按钮，初始默认落点为「本周」。
 2. 自然周期步进偏移 periodOffset 右界严格锁死 <= 0，禁止翻入没有账单的未来。
 3. 下钻浮层包含按年与 12 月宫格的一键直达区（#rangeQuickJump），保留单次点击直达自然月/年的通路。
 4. 聊天结构化金融卡片在「年」维度下按 月预算 × 12 自动折算年度预算参考，并支持跨年对比卡片生成。
@@ -35,13 +35,13 @@ class TimeCapsuleStaticContractTests(unittest.TestCase):
         self.app = APP.read_text(encoding="utf-8")
         self.controller = CONTROLLER.read_text(encoding="utf-8")
 
-    def test_top_rail_units_start_from_week_and_default_to_month(self) -> None:
+    def test_top_rail_units_start_from_week_and_default_to_week(self) -> None:
         units_block = self.app[self.app.index('className="period-units"') :][:900]
         periods = re.findall(r'data-period="([^"]+)"', units_block)
         self.assertEqual(periods, ["week", "month", "year", "all"])
         self.assertNotIn('data-period="today"', self.app)
-        self.assertIn('period: "month"', self.controller)
-        self.assertIn('lastPresetPeriod: "month"', self.controller)
+        self.assertIn('period: "week"', self.controller)
+        self.assertIn('lastPresetPeriod: "week"', self.controller)
 
     def test_period_offset_cannot_step_into_future(self) -> None:
         can_step = self.controller[self.controller.index("function canStepPeriod(") :][:450]

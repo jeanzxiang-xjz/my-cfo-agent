@@ -165,14 +165,14 @@ let state = {
   categoryConfirm: null,
   generatedAt: null,
   ledgerTimeZone: DEFAULT_LEDGER_TIME_ZONE,
-  period: "month",
+  period: "week",
   // 自然周期（周 / 月 / 年）相对于当期的步进偏移：0 = 当期进行中，负数 = 往过去回退 N 期。
   periodOffset: 0,
   // 自定义区间 { start, end }，两端都是当天零点，end 为闭区间的最后一天。
   // period === "custom" 时它就是全站唯一的时间尺度。
   customRange: null,
   // 从自定义切回去时落到哪一档及对应偏移。
-  lastPresetPeriod: "month",
+  lastPresetPeriod: "week",
   lastPresetOffset: 0,
   // 区间选择面板的视图模式（ym = 按年月 / custom = 自定义）与年份游标。
   rangeModalTab: "ym",
@@ -9525,7 +9525,7 @@ function applyCustomRange(range, options = {}) {
 
 /** 清掉自定义区间，回到上一次用过的自然周期与步进位置。 */
 function clearCustomRange(options = {}) {
-  const fallback = state.lastPresetPeriod || "month";
+  const fallback = state.lastPresetPeriod || "week";
   const fallbackOffset = state.lastPresetOffset || 0;
   jumpToNaturalPeriod(fallback, fallbackOffset);
   if (options.focus) {

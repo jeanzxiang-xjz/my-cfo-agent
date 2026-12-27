@@ -155,10 +155,10 @@ function TopRail() {
         <div className="period-control" id="periodControl" role="group" aria-label="统计周期与时间导航">
           <div className="period-units" role="radiogroup" aria-label="统计粒度">
             <span className="period-thumb" aria-hidden="true" />
-            <button className="period-btn" data-period="week" type="button" role="radio" aria-checked="false" tabIndex={-1}>
+            <button className="period-btn active" data-period="week" type="button" role="radio" aria-checked="true" tabIndex={0}>
               周
             </button>
-            <button className="period-btn active" data-period="month" type="button" role="radio" aria-checked="true" tabIndex={0}>
+            <button className="period-btn" data-period="month" type="button" role="radio" aria-checked="false" tabIndex={-1}>
               月
             </button>
             <button className="period-btn" data-period="year" type="button" role="radio" aria-checked="false" tabIndex={-1}>
@@ -192,7 +192,7 @@ function TopRail() {
             >
               <span className="period-slot-stage" id="periodSlot">
                 <span className="period-btn-label num" id="customPeriodLabel">
-                  本月
+                  本周
                 </span>
               </span>
             </button>
@@ -235,7 +235,7 @@ function OverviewHero() {
         <div className="hero-figure-top">
           <p className="eyebrow agent-eyebrow">当前周期</p>
           <h1 className="hero-title" id="periodLabel">
-            本月累计支出
+            本周累计支出
           </h1>
           <div className="figure-row">
             <p className="figure" id="coreAmount">
@@ -660,7 +660,7 @@ function IntelligencePanel() {
       <div className="analysis-grid">
         <article className="panel analysis-feed" aria-labelledby="analysisTitle">
           <div className="mini-heading analysis-heading">
-            <h3 id="analysisTitle">本月消费分析</h3>
+            <h3 id="analysisTitle">本周消费分析</h3>
             <span id="signalMeta">等待样本</span>
           </div>
           <p className="analysis-note">每条结论都能追到原始交易，或者直接交给 Agent 展开。</p>
@@ -1240,7 +1240,7 @@ function RangePickerModal() {
             <div className="range-month-matrix" id="rangeMonthMatrix" role="group" aria-label="月份快速选择" />
             <div className="range-ym-foot">
               <button id="rangeResetCurrent" className="range-reset-btn" type="button">
-                回到本月
+                回到本周
               </button>
             </div>
           </div>
