@@ -1172,19 +1172,6 @@ function AccountModal() {
               </button>
             </div>
           </form>
-
-          <section id="accountAdminSection" className="account-section" aria-labelledby="accountInviteTitle" hidden>
-            <h3 className="account-section-title" id="accountInviteTitle">
-              邀请码
-            </h3>
-            <p className="account-hint">新用户注册时需要填写。每个邀请码只能用一次，14 天内有效。</p>
-            <ul id="accountInviteList" className="invite-list" />
-            <div className="account-actions">
-              <button id="createInviteButton" className="btn btn-quiet" type="button">
-                生成邀请码
-              </button>
-            </div>
-          </section>
         </div>
 
         <form id="accountLogoutForm" className="account-footer" method="post" action="./api/v1/logout">

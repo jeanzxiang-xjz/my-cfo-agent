@@ -51,7 +51,7 @@ The system does:        receive screenshot → OCR → parse → categorize → 
 | | Feature | Description |
 |---|---|---|
 | 📸 | **Near-zero-effort capture** | Tap an iPhone Shortcut after paying: the screenshot goes straight to your ledger over HTTPS and a notification tells you what was booked. No mailbox setup. |
-| 👥 | **Multi-user, one deployment** | Sign-up and login, invite codes, a separate ledger per user — one process, one port, one domain for everyone. |
+| 👥 | **Multi-user, one deployment** | Open sign-up and login, a separate ledger per user — one process, one port, one domain for everyone. |
 | 🔍 | **Local OCR, zero per-call cost** | RapidOCR (PP-OCRv6) by default, running on your own CPU — free, offline, screenshots never leave the server. macOS Vision and Alibaba Cloud OCR are available as options. |
 | 🧾 | **Rule-based parsing** | Extracts amount, time, merchant, product, payment method, order ID, and infers a spending category. |
 | 🧠 | **Finance dashboard** | Today / week / month / all periods in sync: total spend, category weights, cash-flow trends, budget progress. |
@@ -138,8 +138,8 @@ DEEPSEEK_MODEL=deepseek-v4-flash
 
 The script loads `.env`, builds the frontend if needed, and starts the server. Open [http://localhost:8091](http://localhost:8091):
 
-- **The first person to sign up becomes the admin** — no invite code needed;
-- everyone after that needs an invite code: the admin generates one under "账户" (Account) in the top-right corner, or runs `python3 cfo_agent_poc/accounts.py invite` on the server.
+- **The first person to sign up becomes the admin**;
+- anyone after that can register directly and gets their own isolated ledger.
 
 ### 3. Connect your iPhone
 
@@ -161,7 +161,7 @@ The script loads `.env`, builds the frontend if needed, and starts the server. O
 | "Ledger" section | Transaction list with category filters and pagination |
 | "Trend" dialog | Day / week / month cash-flow chart and budget usage |
 | Gear button | Configure day / week / month budgets (stored with your account, follows you across devices) |
-| "Account" button | Change display name or password, log out; admins generate invite codes here |
+| "Account" button | Change display name or password, log out |
 | Chat box | "How much did I spend today?" "Am I ordering too much delivery lately?" |
 
 <details>
@@ -169,7 +169,6 @@ The script loads `.env`, builds the frontend if needed, and starts the server. O
 
 ```bash
 # Accounts
-python3 cfo_agent_poc/accounts.py invite                 # one-time invite code, valid 14 days
 python3 cfo_agent_poc/accounts.py users                  # list accounts
 python3 cfo_agent_poc/accounts.py reset-password EMAIL   # new password, logs the user out everywhere
 
@@ -306,8 +305,8 @@ The server never dumps the whole database into the LLM. It builds a trimmed cont
 
 ## 🗺️ Roadmap
 
-- [x] Multi-user: sign-up and login, invite codes, one ledger per user, direct HTTPS upload from the Shortcut
-- [ ] Per-user quotas (uploads, OCR, chat tokens) and open registration
+- [x] Multi-user: open sign-up and login, one ledger per user, direct HTTPS upload from the Shortcut
+- [ ] Per-user quotas (uploads, OCR, chat tokens)
 - [ ] Edit `merchant` / `thing` / `category` directly in the web UI
 - [ ] LLM-assisted categorization (with rule fallback and manual confirmation)
 - [ ] Daily Morning Brief: yesterday's spend, budget pace, anomaly alerts

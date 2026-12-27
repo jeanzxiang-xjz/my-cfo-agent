@@ -1,4 +1,4 @@
-"""账户体系：注册、登录、会话、邀请码，以及账户之间互相看不到对方的账。
+"""账户体系：注册、登录、会话，以及账户之间互相看不到对方的账。
 
 HTTP 用例起一个真实的服务端，走和浏览器一样的表单提交与 cookie。
 """
@@ -52,35 +52,29 @@ class AccountStoreTests(unittest.TestCase):
         self.assertFalse(verify_password("wrong horse", stored))
         self.assertNotIn("correct horse", stored)
 
-    def test_first_user_is_admin_and_needs_no_invite(self) -> None:
-        self.assertFalse(self.store.needs_invite())
-        user = self.store.register("Boss@Example.com", "password1", "老板")
-        self.assertTrue(user["is_admin"])
-        self.assertEqual(user["email"], "boss@example.com")
-        self.assertTrue(self.store.ledger_for(user).data_dir.is_dir())
-        self.assertTrue(self.store.needs_invite())
+    def test_first_user_is_admin_and_registration_is_open(self) -> None:
+        self.assertEqual(self.store.user_count(), 0)
+        admin = self.store.register("Boss@Example.com", "password1", "老板")
+        self.assertTrue(admin["is_admin"])
+        self.assertEqual(admin["email"], "boss@example.com")
+        self.assertTrue(self.store.ledger_for(admin).data_dir.is_dir())
+        self.assertEqual(self.store.user_count(), 1)
 
-    def test_later_users_need_a_single_use_invite(self) -> None:
+    def test_later_users_can_register_without_invite(self) -> None:
         admin = self.store.register("a@example.com", "password1")
-        with self.assertRaises(AccountError) as ctx:
-            self.store.register("b@example.com", "password1")
-        self.assertEqual(ctx.exception.code, "invite_required")
-
-        code = self.store.create_invite(admin["id"])["code"]
-        user = self.store.register("b@example.com", "password1", "", code.lower())
-        self.assertFalse(user["is_admin"])
-        self.assertNotEqual(self.store.ledger_for(user).root, self.store.ledger_for(admin).root)
-        with self.assertRaises(AccountError) as ctx:
-            self.store.register("c@example.com", "password1", "", code)
-        self.assertEqual(ctx.exception.code, "invalid_invite")
+        bob = self.store.register("b@example.com", "password1", "小王")
+        carol = self.store.register("c@example.com", "password1")
+        self.assertFalse(bob["is_admin"])
+        self.assertFalse(carol["is_admin"])
+        self.assertNotEqual(self.store.ledger_for(bob).root, self.store.ledger_for(admin).root)
+        self.assertNotEqual(self.store.ledger_for(carol).root, self.store.ledger_for(bob).root)
 
     def test_duplicate_email_and_weak_password_are_rejected(self) -> None:
         self.store.register("a@example.com", "password1")
-        code = self.store.create_invite(None)["code"]
         with self.assertRaises(AccountError):
-            self.store.register("A@example.com", "password1", "", code)
+            self.store.register("A@example.com", "password1")
         with self.assertRaises(AccountError):
-            self.store.register("b@example.com", "short", "", code)
+            self.store.register("b@example.com", "short")
 
     def test_sessions_are_stored_hashed_and_revocable(self) -> None:
         user = self.store.register("a@example.com", "password1")
@@ -204,11 +198,11 @@ class LiveServerCase(unittest.TestCase):
     def browser(self) -> Browser:
         return Browser(self.base)
 
-    def register(self, email: str, invite: str = "") -> Browser:
+    def register(self, email: str) -> Browser:
         browser = self.browser()
         status, headers, _ = browser.request(
             "POST", "/api/v1/register",
-            form={"email": email, "password": "password1", "display_name": email.split("@")[0], "invite": invite},
+            form={"email": email, "password": "password1", "display_name": email.split("@")[0]},
         )
         self.assertEqual(status, 303, "注册成功应跳回首页")
         self.assertEqual(headers["Location"], "/")
@@ -249,26 +243,21 @@ class AccountHttpTests(LiveServerCase):
         thief.session = stolen
         self.assertEqual(thief.request("GET", "/data.json")[0], 401)
 
-    def test_second_user_needs_invite_from_admin(self) -> None:
+    def test_open_registration_and_invites_endpoint_removed(self) -> None:
         admin = self.register("admin@example.com")
-        status, _, body = self.browser().request(
-            "POST", "/api/v1/register", form={"email": "b@example.com", "password": "password1"}
-        )
-        self.assertEqual(status, 403)
-        self.assertIn("邀请码".encode(), body)
+        status, _, page = self.browser().request("GET", "/register")
+        self.assertEqual(status, 200)
+        self.assertNotIn("邀请码".encode(), page)
+        self.assertNotIn(b'name="invite"', page)
 
-        status, payload = admin.json("POST", "/api/v1/invites")
-        self.assertEqual(status, 201)
-        bob = self.register("bob@example.com", payload["invite"]["code"])
+        bob = self.register("bob@example.com")
         self.assertFalse(bob.json("GET", "/api/v1/me")[1]["user"]["is_admin"])
-        self.assertEqual(bob.json("POST", "/api/v1/invites")[0], 403, "普通用户不能发邀请码")
-        invites = admin.json("GET", "/api/v1/invites")[1]["invites"]
-        self.assertEqual(invites[0]["used_by_email"], "bob@example.com")
+        self.assertEqual(admin.request("GET", "/api/v1/invites")[0], 404)
+        self.assertEqual(admin.request("POST", "/api/v1/invites")[0], 404)
 
     def test_users_only_see_their_own_ledger(self) -> None:
         alice = self.register("alice@example.com")
-        code = self.store.create_invite(None)["code"]
-        bob = self.register("bob@example.com", code)
+        bob = self.register("bob@example.com")
 
         alice_ledger = self.store.ledger_for(self.store.find_user_by_email("alice@example.com"))
         parsed = bill_store.store_bill_capture(
@@ -294,7 +283,7 @@ class AccountHttpTests(LiveServerCase):
         self.assertEqual(status, 200)
         self.assertEqual(alice.json("GET", "/api/v1/settings/budgets")[1]["budgets"]["day"], 88)
 
-        bob = self.register("bob@example.com", self.store.create_invite(None)["code"])
+        bob = self.register("bob@example.com")
         self.assertIsNone(bob.json("GET", "/api/v1/settings/budgets")[1]["budgets"])
         self.assertEqual(bob.json("PUT", "/api/v1/settings/budgets", {"budgets": {"day": -5}})[0], 400)
 
@@ -320,7 +309,7 @@ class AccountHttpTests(LiveServerCase):
         self.assertIn('content="&quot;&gt;&lt;script&gt;x&lt;/script&gt;"', page)
         self.assertNotIn("<script>x</script>", page)
 
-        bob = self.register("bob@example.com", self.store.create_invite(None)["code"])
+        bob = self.register("bob@example.com")
         self.assertIn(b'content="bob"', bob.request("GET", "/")[2], "每个人拿到的是自己的称呼")
 
     def test_cross_site_writes_are_rejected(self) -> None:

@@ -481,7 +481,7 @@ def _auth_field(name: str, label: str, input_type: str, autocomplete: str, value
     )
 
 
-def render_auth_page(mode: str, error: str = "", values: dict | None = None, *, needs_invite: bool = True) -> bytes:
+def render_auth_page(mode: str, error: str = "", values: dict | None = None, *, is_first_user: bool = False) -> bytes:
     """登录 / 注册页。values 用来在出错时把用户填过的邮箱、称呼带回去（密码不回填）。"""
     values = values or {}
     if mode == "register":
@@ -490,12 +490,10 @@ def render_auth_page(mode: str, error: str = "", values: dict | None = None, *, 
             _auth_field("display_name", "称呼", "text", "nickname", values.get("display_name", ""), hint="CFO 会这样称呼你，之后可以改"),
             _auth_field("password", "密码", "password", "new-password", hint="至少 8 位"),
         ]
-        if needs_invite:
-            fields.append(_auth_field("invite", "邀请码", "text", "off", values.get("invite", "")))
         page = {
             "title": "注册",
             "heading": "创建你的账本",
-            "lede": "注册后会得到一个只属于你的账本。" if needs_invite else "你是第一位用户，注册后自动成为管理员。",
+            "lede": "你是第一位用户，注册后自动成为管理员。" if is_first_user else "注册后会得到一个只属于你的账本。",
             "action": "/api/v1/register",
             "submit": "注册并进入",
             "switch": '已经有账户？<a href="/login">去登录</a>',
@@ -3169,7 +3167,7 @@ class CFORequestHandler(SimpleHTTPRequestHandler):
     def send_auth_page(
         self, mode: str = "login", error: str = "", status: HTTPStatus = HTTPStatus.OK, values: dict | None = None
     ) -> None:
-        body = render_auth_page(mode, error, values, needs_invite=ACCOUNTS.needs_invite())
+        body = render_auth_page(mode, error, values, is_first_user=ACCOUNTS.user_count() == 0)
         self.send_response(status)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -3220,11 +3218,9 @@ class CFORequestHandler(SimpleHTTPRequestHandler):
             return
         try:
             user = ACCOUNTS.register(
-                form.get("email"), form.get("password"), form.get("display_name"), form.get("invite")
+                form.get("email"), form.get("password"), form.get("display_name")
             )
         except AccountError as exc:
-            if exc.code == "invalid_invite":
-                LOGIN_THROTTLE.fail(throttle_key)
             self.send_auth_page("register", str(exc), HTTPStatus(exc.status), form)
             return
         ensure_ledger_schema(ACCOUNTS.ledger_for(user))
@@ -3343,7 +3339,7 @@ class CFORequestHandler(SimpleHTTPRequestHandler):
         }
 
     def route_account_api(self, method: str, path: str) -> bool:
-        """/api/v1/me、/api/v1/settings/*、/api/v1/invites。返回 True 表示已处理。"""
+        """/api/v1/me、/api/v1/settings/*。返回 True 表示已处理。"""
         if path == "/api/v1/me" and method == "GET":
             self.send_json(self.me_payload())
             return True
@@ -3360,12 +3356,6 @@ class CFORequestHandler(SimpleHTTPRequestHandler):
         if path == "/api/v1/captures" and method == "GET":
             jobs = [] if DEMO_MODE else capture_queue.recent_jobs(current_ledger())
             self.send_json({"ok": True, "captures": [describe_capture_job(job) for job in jobs]})
-            return True
-        if path == "/api/v1/invites" and method == "GET":
-            if DEMO_MODE or not self.user.get("is_admin"):
-                self.send_json({"ok": False, "code": "forbidden", "answer": "只有管理员能管理邀请码。"}, status=HTTPStatus.FORBIDDEN)
-            else:
-                self.send_json({"ok": True, "invites": ACCOUNTS.list_invites()})
             return True
         if method == "GET" or not path.startswith("/api/v1/"):
             return False
@@ -3395,11 +3385,6 @@ class CFORequestHandler(SimpleHTTPRequestHandler):
             elif path == "/api/v1/upload-token" and method == "DELETE":
                 ACCOUNTS.revoke_upload_tokens(self.user["id"])
                 self.send_json(self.upload_settings_payload())
-            elif path == "/api/v1/invites" and method == "POST":
-                if not self.user.get("is_admin"):
-                    self.send_json({"ok": False, "code": "forbidden", "answer": "只有管理员能生成邀请码。"}, status=HTTPStatus.FORBIDDEN)
-                else:
-                    self.send_json({"ok": True, "invite": ACCOUNTS.create_invite(self.user["id"])}, status=HTTPStatus.CREATED)
             else:
                 return False
         except AccountError as exc:
@@ -3487,7 +3472,7 @@ class CFORequestHandler(SimpleHTTPRequestHandler):
 
         if not self.is_authenticated():
             if path == "/" or path.endswith(".html"):
-                self.redirect("/login" if ACCOUNTS.needs_invite() else "/register")
+                self.redirect("/login" if ACCOUNTS.user_count() > 0 else "/register")
             else:
                 self.send_response(HTTPStatus.UNAUTHORIZED)
                 self.send_header("Content-Length", "0")
@@ -3520,7 +3505,7 @@ class CFORequestHandler(SimpleHTTPRequestHandler):
         if not self.is_authenticated():
             if path == "/" or path.endswith(".html"):
                 # 一个账户都没有时直接去注册页，第一个注册的人就是管理员
-                self.redirect("/login" if ACCOUNTS.needs_invite() else "/register")
+                self.redirect("/login" if ACCOUNTS.user_count() > 0 else "/register")
             else:
                 self.send_unauthorized_json()
             return

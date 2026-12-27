@@ -87,8 +87,8 @@ class CaptureUploadTests(LiveServerCase):
         status, _, raw = browser.request("POST", "/api/v1/captures", headers=headers, body=data)
         return status, json.loads(raw or b"{}")
 
-    def connected_user(self, email: str = "alice@example.com", invite: str = "") -> tuple[Browser, str]:
-        browser = self.register(email, invite)
+    def connected_user(self, email: str = "alice@example.com") -> tuple[Browser, str]:
+        browser = self.register(email)
         status, payload = browser.json("POST", "/api/v1/upload-token")
         self.assertEqual(status, 201)
         return browser, payload["token"]
@@ -234,7 +234,7 @@ class CaptureUploadTests(LiveServerCase):
 
     def test_capture_goes_to_the_token_owners_ledger_only(self) -> None:
         alice, alice_token = self.connected_user("alice@example.com")
-        bob, bob_token = self.connected_user("bob@example.com", self.store.create_invite(None)["code"])
+        bob, bob_token = self.connected_user("bob@example.com")
         self.upload(png(), bob_token)
         self.assertEqual(len(self.transactions(bob)), 1)
         self.assertEqual(self.transactions(alice), [])

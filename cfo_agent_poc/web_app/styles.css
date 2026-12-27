@@ -13236,47 +13236,6 @@ body.chat-expanded-open .toast-region {
   justify-content: flex-end;
 }
 
-.invite-list {
-  display: grid;
-  gap: var(--sp-2);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.invite-list:empty {
-  display: none;
-}
-
-.invite-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-3);
-  padding: 8px 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  background: var(--ink-1);
-  font-size: var(--fs-xs);
-}
-
-.invite-code {
-  color: var(--text-strong);
-  font-family: ui-monospace, "SF Mono", Menlo, monospace;
-  font-size: var(--fs-sm);
-  letter-spacing: 0.08em;
-}
-
-.invite-item.is-spent .invite-code {
-  color: var(--muted-dim);
-  text-decoration: line-through;
-}
-
-.invite-meta {
-  color: var(--muted);
-  text-align: right;
-}
-
 .account-footer {
   display: flex;
   justify-content: flex-end;
@@ -13895,10 +13854,10 @@ body.chat-expanded-open .toast-region {
   }
 
   .rail-tail {
-    gap: 10px;
+    gap: 6px;
   }
 
-  /* 手机端右侧三枚功能收为扁平纯图标，把省出的宽度还给时间舱：全程随视口定宽，切换周期 0px 伸缩，周区间完整不截断 */
+  /* 手机端右侧三枚功能收为扁平纯图标，给时间舱留足空间：375px+ 直接展示与桌面端完全一致的完整周期文案（如 12/21–12/27、2026年12月） */
   .period-control {
     flex: 1 1 auto;
     min-width: 0;
@@ -13906,11 +13865,11 @@ body.chat-expanded-open .toast-region {
   }
 
   .period-units {
-    grid-template-columns: repeat(4, 26px);
+    grid-template-columns: repeat(4, 25px);
   }
 
   .period-thumb {
-    width: 26px;
+    width: 25px;
   }
 
   .period-btn-all-suffix {
@@ -13922,7 +13881,7 @@ body.chat-expanded-open .toast-region {
   }
 
   .period-divider {
-    margin: 0 3px;
+    margin: 0 2px;
   }
 
   .period-stepper {
@@ -13935,16 +13894,16 @@ body.chat-expanded-open .toast-region {
   .period-slot-edge,
   .period-step-btn,
   .period-custom-mark {
-    width: 18px;
+    width: 16px;
   }
 
   .period-clear {
-    width: 18px;
-    height: 18px;
+    width: 16px;
+    height: 16px;
   }
 
   .period-trigger {
-    padding: 0 2px;
+    padding: 0;
     font-size: var(--type-caption);
   }
 
@@ -13966,22 +13925,22 @@ body.chat-expanded-open .toast-region {
 
   .rail-actions {
     flex: none;
-    gap: 4px;
+    gap: 2px;
     padding-left: 0;
     border-left: 0;
   }
 
   /* 手机端「趋势 / 预算 / 账户」收为扁平纯图标（文字裁剪供读屏读取），为左侧时间舱让出充足宽度 */
   .rail-action {
-    width: 32px;
+    width: 30px;
     height: 32px;
     padding: 0;
     justify-content: center;
   }
 
   .rail-action svg {
-    width: 16px;
-    height: 16px;
+    width: 15.5px;
+    height: 15.5px;
   }
 
   .rail-action-text {

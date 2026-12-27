@@ -3764,39 +3764,6 @@ function renderAccountModal() {
       node.disabled = demo;
     });
   $("accountLogoutForm").hidden = demo;
-  $("accountAdminSection").hidden = !account.is_admin;
-  if (account.is_admin) loadInvites();
-}
-
-function formatInviteTime(value) {
-  const date = parseDate(value);
-  if (Number.isNaN(date.getTime())) return "";
-  return `${date.getMonth() + 1}月${date.getDate()}日`;
-}
-
-function renderInvites(invites) {
-  $("accountInviteList").innerHTML = invites
-    .slice(0, 6)
-    .map((invite) => {
-      const spent = invite.used || invite.expired;
-      let meta = `${formatInviteTime(invite.expires_at)} 前有效`;
-      if (invite.used) meta = `已被 ${invite.used_by_email || "用户"} 使用`;
-      else if (invite.expired) meta = "已过期";
-      return `<li class="invite-item${spent ? " is-spent" : ""}">
-        <span class="invite-code">${escapeHtml(invite.code)}</span>
-        <span class="invite-meta">${escapeHtml(meta)}</span>
-      </li>`;
-    })
-    .join("");
-}
-
-async function loadInvites() {
-  try {
-    const payload = await categoryRequest("./api/v1/invites", { cache: "no-store" });
-    renderInvites(payload.invites || []);
-  } catch (error) {
-    showToast(`邀请码读取失败：${error.message}`, "error");
-  }
 }
 
 async function copyText(text) {
@@ -3875,17 +3842,6 @@ function wireAccount() {
       showToast("密码已修改，其他设备需要重新登录");
     } catch (error) {
       setFormError("accountPasswordError", error.message);
-    }
-  });
-
-  $("createInviteButton").addEventListener("click", async () => {
-    try {
-      const payload = await categoryRequest("./api/v1/invites", { method: "POST" });
-      const code = payload.invite.code;
-      await loadInvites();
-      showToast((await copyText(code)) ? `邀请码 ${code} 已复制` : `邀请码 ${code}`);
-    } catch (error) {
-      showToast(`生成邀请码失败：${error.message}`, "error");
     }
   });
 }
@@ -9338,7 +9294,7 @@ function periodButtons() {
 }
 
 function isCompactTimeRail() {
-  return Boolean(window.matchMedia?.("(max-width: 720px)").matches);
+  return Boolean(window.matchMedia?.("(max-width: 370px)").matches);
 }
 
 /** 滑块只在左舱 4 格定宽轨道内短距平滑移动，随「周/月/年/全部」精确适配宽度。 */

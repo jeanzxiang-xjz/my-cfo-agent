@@ -1,4 +1,4 @@
-"""账户体系：注册、登录、会话、邀请码和每个用户的设置。
+"""账户体系：注册、登录、会话和每个用户的设置。
 
 平台库 ``platform.sqlite`` 只放账户数据，不放任何账单；每个用户的账单在自己的
 账本目录 ``tenants/<user_id>/`` 里（布局和 ``cfo_agent_poc/`` 一样，见 tenancy.py）。
@@ -30,7 +30,6 @@ except ModuleNotFoundError:  # Supports direct execution from cfo_agent_poc.
 
 PROJECT_DIR = Path(__file__).resolve().parent
 SESSION_DAYS = 30
-INVITE_DAYS = 14
 MIN_PASSWORD_LENGTH = 8
 MAX_PASSWORD_LENGTH = 128
 MAX_DISPLAY_NAME_LENGTH = 20
@@ -188,14 +187,6 @@ class AccountStore:
                 user_agent text
             );
             create index if not exists sessions_user on sessions(user_id);
-            create table if not exists invites (
-                code text primary key,
-                created_by text,
-                created_at text not null,
-                expires_at text not null,
-                used_by text references users(id) on delete set null,
-                used_at text
-            );
             create table if not exists upload_tokens (
                 token_hash text primary key,
                 user_id text not null references users(id) on delete cascade,
@@ -237,10 +228,6 @@ class AccountStore:
             return conn.execute("select count(*) from users").fetchone()[0]
         finally:
             conn.close()
-
-    def needs_invite(self) -> bool:
-        """第一个注册的人成为管理员，不需要邀请码；之后都要。"""
-        return self.user_count() > 0
 
     def list_users(self) -> list[dict]:
         conn = self.connect()
@@ -301,26 +288,14 @@ class AccountStore:
         self.ledger_for(user).data_dir.mkdir(parents=True, exist_ok=True)
         return user
 
-    def register(self, email: object, password: object, display_name: object = "", invite_code: object = "") -> dict:
+    def register(self, email: object, password: object, display_name: object = "") -> dict:
         conn = self.connect()
         try:
             # 写锁：两个人同时抢「第一个注册」时只能有一个成为管理员
             conn.execute("begin immediate")
             try:
                 first_user = conn.execute("select count(*) from users").fetchone()[0] == 0
-                code = str(invite_code or "").strip().upper()
-                if not first_user:
-                    if not code:
-                        raise AccountError("注册需要邀请码。", code="invite_required", status=403)
-                    invite = conn.execute("select * from invites where code = ?", (code,)).fetchone()
-                    if invite is None or invite["used_by"] or invite["expires_at"] < _iso(_now()):
-                        raise AccountError("邀请码无效或已过期。", code="invalid_invite", status=403)
                 user = self.create_user(email, password, display_name, is_admin=first_user, conn=conn)
-                if not first_user:
-                    conn.execute(
-                        "update invites set used_by = ?, used_at = ? where code = ?",
-                        (user["id"], _iso(_now()), code),
-                    )
                 conn.execute("commit")
             except BaseException:
                 conn.execute("rollback")
@@ -509,50 +484,6 @@ class AccountStore:
             conn.close()
         return self._public(row)
 
-    # -------------------------------------------------------------- 邀请码
-
-    def create_invite(self, created_by: str | None, *, days: int = INVITE_DAYS) -> dict:
-        # 去掉易混的 0/O/1/I，方便口头或截图转告
-        alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-        code = "".join(secrets.choice(alphabet) for _ in range(8))
-        now = _now()
-        item = {"code": code, "created_at": _iso(now), "expires_at": _iso(now + timedelta(days=days))}
-        conn = self.connect()
-        try:
-            conn.execute(
-                "insert into invites (code, created_by, created_at, expires_at) values (?, ?, ?, ?)",
-                (code, created_by, item["created_at"], item["expires_at"]),
-            )
-        finally:
-            conn.close()
-        return {**item, "used": False}
-
-    def list_invites(self, limit: int = 20) -> list[dict]:
-        conn = self.connect()
-        try:
-            rows = conn.execute(
-                """
-                select invites.*, users.email as used_by_email from invites
-                left join users on users.id = invites.used_by
-                order by invites.created_at desc limit ?
-                """,
-                (limit,),
-            ).fetchall()
-        finally:
-            conn.close()
-        now = _iso(_now())
-        return [
-            {
-                "code": row["code"],
-                "created_at": row["created_at"],
-                "expires_at": row["expires_at"],
-                "used": bool(row["used_by"]),
-                "used_by_email": row["used_by_email"],
-                "expired": not row["used_by"] and row["expires_at"] < now,
-            }
-            for row in rows
-        ]
-
     # ---------------------------------------------------------------- 设置
 
     def get_budgets(self, user_id: str) -> dict | None:
@@ -623,21 +554,16 @@ class LoginThrottle:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="CFO 账户管理（邀请码、用户列表、重置密码）")
+    parser = argparse.ArgumentParser(description="CFO 账户管理（用户列表、重置密码）")
     parser.add_argument("--home", help="平台数据目录，默认 CFO_HOME 或 cfo_agent_poc/data")
     sub = parser.add_subparsers(dest="command", required=True)
-    invite = sub.add_parser("invite", help="生成一个邀请码")
-    invite.add_argument("--days", type=int, default=INVITE_DAYS)
     sub.add_parser("users", help="列出所有用户")
     reset = sub.add_parser("reset-password", help="给用户生成一个新的随机密码，并让他所有设备重新登录")
     reset.add_argument("email")
     args = parser.parse_args()
 
     store = AccountStore(Path(args.home).resolve() if args.home else default_home())
-    if args.command == "invite":
-        item = store.create_invite("cli", days=args.days)
-        print(f"邀请码 {item['code']}，有效期至 {item['expires_at']}")
-    elif args.command == "users":
+    if args.command == "users":
         for user in store.list_users():
             flag = " [管理员]" if user["is_admin"] else ""
             print(f"{user['email']}\t{user['display_name']}\t{user['tenant_dir']}\t{user['status']}{flag}")
