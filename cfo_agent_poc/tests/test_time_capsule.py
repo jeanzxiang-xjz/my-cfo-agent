@@ -71,6 +71,34 @@ class TimeCapsuleStaticContractTests(unittest.TestCase):
         self.assertIn("function setRangeModalTab(", self.controller)
         self.assertIn("function updatePeriodSlotLabel(", self.controller)
 
+    def test_current_week_month_year_stepper_use_short_labels(self) -> None:
+        fn_start = self.controller.index("function naturalPeriodText(")
+        fn_body = self.controller[fn_start : fn_start + 3500]
+        week_block = fn_body[fn_body.index('if (period === "week")') : fn_body.index('if (period === "month")')]
+        month_block = fn_body[fn_body.index('if (period === "month")') : fn_body.index('if (period === "year")')]
+        year_block = fn_body[fn_body.index('if (period === "year")') : fn_body.index('label: "全部"')]
+
+        week_current = week_block[week_block.index("if (offset === 0)") : week_block.index("if (offset === -1)")]
+        self.assertIn('stepperMain: "本周"', week_current)
+        self.assertIn('stepperShort: "本周"', week_current)
+        week_prev = week_block[week_block.index("if (offset === -1)") :]
+        self.assertIn("stepperMain: spanShort", week_prev)
+        self.assertIn("stepperShort: spanCompact", week_prev)
+
+        month_current = month_block[month_block.index("if (offset === 0)") : month_block.index("label: ymFull")]
+        self.assertIn('stepperMain: "本月"', month_current)
+        self.assertIn('stepperShort: "本月"', month_current)
+        month_prev = month_block[month_block.index("label: ymFull") :]
+        self.assertIn("stepperMain: ymFull", month_prev)
+        self.assertIn("stepperShort: ymShort", month_prev)
+
+        year_current = year_block[year_block.index("if (offset === 0)") : year_block.index("label: yFull")]
+        self.assertIn('stepperMain: "本年"', year_current)
+        self.assertIn('stepperShort: "本年"', year_current)
+        year_prev = year_block[year_block.index("label: yFull") :]
+        self.assertIn("stepperMain: yFull", year_prev)
+        self.assertIn("stepperShort: yFull", year_prev)
+
     def test_frontend_has_no_dead_today_period_branches(self) -> None:
         self.assertNotIn('period === "today"', self.controller)
         self.assertNotIn("function inSameMonth(", self.controller)
