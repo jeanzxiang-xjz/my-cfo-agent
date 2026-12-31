@@ -973,7 +973,8 @@ body.is-scrolled .rail {
   position: relative;
   display: inline-flex;
   align-items: center;
-  height: 32px;
+  /* 与 34px 品牌标同高，顶边和底边落在同一条线上；文字仍按中线对齐 */
+  height: 34px;
   padding: 0 var(--sp-3);
   border: 0;
   border-radius: var(--r-sm);
@@ -1003,7 +1004,8 @@ body.is-scrolled .rail {
   position: absolute;
   left: var(--sp-3);
   right: var(--sp-3);
-  bottom: 2px;
+  /* 跟文字走：顶边落在导航文字墨迹下方 4px，不随按钮底边漂移 */
+  top: calc(50% + 13.8px);
   height: 1.5px;
   border-radius: var(--r-full);
   background: var(--jade-7);
@@ -1078,7 +1080,15 @@ body.is-scrolled .rail {
   font-size: var(--fs-sm);
   font-weight: 500;
   white-space: nowrap;
+  touch-action: manipulation;
   transition: color var(--dur-2) var(--ease-out);
+}
+
+/* 与翻期箭头同一套透明热区：只向上下外扩，左右相邻两格不重叠，避免误触邻格 */
+.period-btn::after {
+  content: "";
+  position: absolute;
+  inset: -6px 0;
 }
 
 .period-btn:hover {
@@ -13904,8 +13914,15 @@ body.chat-expanded-open .toast-region {
     padding-bottom: 0;
   }
 
-  /* 手机端时间舱与右侧操作舱共用同一套 36px 胶囊骨架，左右边界严格对齐顶栏 gutter，避免左重右轻与过度拉长 */
+  /*
+   * 手机端时间舱与右侧操作舱共用同一套 36px 胶囊骨架，左右边界严格对齐顶栏 gutter，避免左重右轻与过度拉长。
+   * 粒度格加宽占用的宽度，由日期文字向两侧箭头图标旁的留白借回（--period-bleed）：
+   * 调大 --period-unit 时须同步调大 bleed（4 格增量 ≤ 2 × bleed），否则长日期会被挤成省略号。
+   */
   .period-control {
+    --period-unit: 28px;
+    --period-step: 26px;
+    --period-bleed: 9px;
     flex: 1 1 auto;
     min-width: 0;
     max-width: 312px;
@@ -13914,11 +13931,11 @@ body.chat-expanded-open .toast-region {
   }
 
   .period-units {
-    grid-template-columns: repeat(4, 24px);
+    grid-template-columns: repeat(4, var(--period-unit));
   }
 
   .period-thumb {
-    width: 24px;
+    width: var(--period-unit);
   }
 
   .period-btn-all-suffix {
@@ -13927,6 +13944,16 @@ body.chat-expanded-open .toast-region {
 
   .period-btn {
     font-size: var(--type-label);
+  }
+
+  /* 垂直触控热区与翻期箭头一致，达 44px；首格再向左吃进胶囊内边距与页边距 */
+  .period-btn::after,
+  .period-trigger::after {
+    inset: -8px 0;
+  }
+
+  .period-btn[data-period="week"]::after {
+    left: -8px;
   }
 
   .period-divider {
@@ -13944,7 +13971,17 @@ body.chat-expanded-open .toast-region {
   .period-slot-edge,
   .period-step-btn,
   .period-custom-mark {
-    width: 26px;
+    width: var(--period-step);
+  }
+
+  /* 自定义区间时两侧是实心图标而非箭头，没有留白可借，改为收窄图标槽，日期可用宽度不变 */
+  .period-control.is-custom-active .period-slot-edge,
+  .period-control.is-custom-active .period-custom-mark {
+    width: calc(var(--period-step) - var(--period-bleed));
+  }
+
+  .period-control.is-custom-active .period-slot-edge {
+    justify-content: center;
   }
 
   /* 手机端进一步放大垂直触控热区至 44px */
@@ -13960,6 +13997,23 @@ body.chat-expanded-open .toast-region {
   .period-trigger {
     padding: 0;
     font-size: var(--type-caption);
+  }
+
+  .period-trigger::after {
+    content: "";
+    position: absolute;
+  }
+
+  /* 文字浮在箭头按压底色之上，但不拦截点击，借用的留白仍归箭头响应 */
+  .period-slot-stage {
+    z-index: 3;
+    flex: none;
+    width: calc(100% + 2 * var(--period-bleed));
+    pointer-events: none;
+  }
+
+  .period-control.is-custom-active .period-slot-stage {
+    width: 100%;
   }
 
   .range-day {
@@ -14019,18 +14073,10 @@ body.chat-expanded-open .toast-region {
     gap: var(--sp-2);
   }
 
-  .period-units {
-    grid-template-columns: repeat(4, 25px);
-  }
-
-  .period-thumb {
-    width: 25px;
-  }
-
-  .period-slot-edge,
-  .period-step-btn,
-  .period-custom-mark {
-    width: 32px;
+  .period-control {
+    --period-unit: 30px;
+    --period-step: 32px;
+    --period-bleed: 10px;
   }
 
   .period-clear {
@@ -14048,22 +14094,14 @@ body.chat-expanded-open .toast-region {
     gap: 5px;
   }
 
-  .period-units {
-    grid-template-columns: repeat(4, 23px);
-  }
-
-  .period-thumb {
-    width: 23px;
+  .period-control {
+    --period-unit: 26px;
+    --period-step: 20px;
+    --period-bleed: 6px;
   }
 
   .period-divider {
     margin: 0 2px;
-  }
-
-  .period-slot-edge,
-  .period-step-btn,
-  .period-custom-mark {
-    width: 20px;
   }
 
   .period-clear {
@@ -14085,18 +14123,14 @@ body.chat-expanded-open .toast-region {
     gap: 4px;
   }
 
-  .period-units {
-    grid-template-columns: repeat(4, 22px);
+  .period-control {
+    --period-unit: 24px;
+    --period-step: 18px;
+    --period-bleed: 4px;
   }
 
-  .period-thumb {
-    width: 22px;
-  }
-
-  .period-slot-edge,
-  .period-step-btn,
-  .period-custom-mark {
-    width: 18px;
+  .period-control.is-custom-active .period-custom-mark {
+    justify-content: start;
   }
 
   .rail-actions {
