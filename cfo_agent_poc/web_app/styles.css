@@ -1039,7 +1039,7 @@ body.is-scrolled .rail {
   position: relative;
   z-index: 1;
   display: grid;
-  grid-template-columns: 34px 34px 34px 48px;
+  grid-template-columns: 30px 30px 30px 44px;
   align-items: center;
   flex: none;
 }
@@ -1049,7 +1049,7 @@ body.is-scrolled .rail {
   top: 0;
   bottom: 0;
   left: 0;
-  width: 34px;
+  width: 30px;
   border-radius: var(--r-sm);
   background: var(--ink-5);
   box-shadow: var(--shadow-1), var(--edge);
@@ -1106,7 +1106,7 @@ body.is-scrolled .rail {
   display: flex;
   align-items: center;
   gap: 2px;
-  width: 168px;
+  width: 190px;
   height: 28px;
   flex: none;
   border-radius: var(--r-sm);
@@ -1123,27 +1123,38 @@ body.is-scrolled .rail {
 .period-slot-edge {
   display: grid;
   place-items: center;
-  width: 22px;
+  width: 32px;
   height: 28px;
   flex: none;
 }
 
 .period-step-btn {
+  position: relative;
+  z-index: 2;
   display: grid;
   place-items: center;
-  width: 22px;
+  width: 32px;
   height: 28px;
   border-radius: var(--r-sm);
   color: var(--muted);
+  touch-action: manipulation;
   transition:
     color var(--dur-2) var(--ease-out),
     background var(--dur-2) var(--ease-out),
     opacity var(--dur-2) var(--ease-out);
 }
 
+/* 扩大桌面端与平板端可点击面积而不改变 36px 胶囊视觉骨架；垂直总触控高度达 40px */
+.period-step-btn::after {
+  content: "";
+  position: absolute;
+  inset: -6px -3px;
+  border-radius: var(--r-sm);
+}
+
 .period-step-btn svg {
-  width: 12.5px;
-  height: 12.5px;
+  width: 13.5px;
+  height: 13.5px;
   fill: none;
   stroke: currentColor;
   stroke-width: 1.65;
@@ -1156,9 +1167,18 @@ body.is-scrolled .rail {
   color: var(--text-strong);
 }
 
+.period-step-btn:active:not(:disabled) {
+  background: var(--ink-4);
+  color: var(--text-strong);
+}
+
 .period-step-btn:disabled {
   opacity: 0.28;
   cursor: not-allowed;
+}
+
+.period-step-btn:disabled::after {
+  pointer-events: none;
 }
 
 .period-step-btn[hidden] {
@@ -1168,7 +1188,7 @@ body.is-scrolled .rail {
 .period-custom-mark {
   display: grid;
   place-items: center;
-  width: 24px;
+  width: 32px;
   height: 28px;
   color: var(--jade-8);
 }
@@ -1258,17 +1278,24 @@ body.is-scrolled .rail {
 
 .period-clear {
   position: relative;
-  z-index: 1;
+  z-index: 2;
   display: grid;
   place-items: center;
-  width: 22px;
-  height: 22px;
+  width: 26px;
+  height: 26px;
   flex: none;
   border-radius: var(--r-sm);
   color: var(--muted-dim);
+  touch-action: manipulation;
   transition:
     color var(--dur-2) var(--ease-out),
     background var(--dur-2) var(--ease-out);
+}
+
+.period-clear::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
 }
 
 .period-clear svg {
@@ -13873,7 +13900,7 @@ body.chat-expanded-open .toast-region {
   }
 
   .rail-tail {
-    gap: var(--sp-2);
+    gap: 6px;
     padding-bottom: 0;
   }
 
@@ -13881,17 +13908,17 @@ body.chat-expanded-open .toast-region {
   .period-control {
     flex: 1 1 auto;
     min-width: 0;
-    max-width: 248px;
+    max-width: 312px;
     height: 36px;
     padding: 3px;
   }
 
   .period-units {
-    grid-template-columns: repeat(4, 26px);
+    grid-template-columns: repeat(4, 24px);
   }
 
   .period-thumb {
-    width: 26px;
+    width: 24px;
   }
 
   .period-btn-all-suffix {
@@ -13917,12 +13944,17 @@ body.chat-expanded-open .toast-region {
   .period-slot-edge,
   .period-step-btn,
   .period-custom-mark {
-    width: 16px;
+    width: 26px;
+  }
+
+  /* 手机端进一步放大垂直触控热区至 44px */
+  .period-step-btn::after {
+    inset: -8px -4px;
   }
 
   .period-clear {
-    width: 16px;
-    height: 16px;
+    width: 22px;
+    height: 22px;
   }
 
   .period-trigger {
@@ -13950,7 +13982,7 @@ body.chat-expanded-open .toast-region {
   .rail-actions {
     flex: 0 0 auto;
     display: grid;
-    grid-template-columns: repeat(3, 32px);
+    grid-template-columns: repeat(3, 28px);
     gap: 2px;
     height: 36px;
     padding: 3px;
@@ -13983,28 +14015,45 @@ body.chat-expanded-open .toast-region {
 }
 
 @media (min-width: 410px) and (max-width: 720px) {
+  .rail-tail {
+    gap: var(--sp-2);
+  }
+
+  .period-units {
+    grid-template-columns: repeat(4, 25px);
+  }
+
+  .period-thumb {
+    width: 25px;
+  }
+
   .period-slot-edge,
   .period-step-btn,
   .period-custom-mark {
-    width: 18px;
+    width: 32px;
+  }
+
+  .period-clear {
+    width: 24px;
+    height: 24px;
   }
 
   .rail-actions {
-    grid-template-columns: repeat(3, 36px);
+    grid-template-columns: repeat(3, 32px);
   }
 }
 
 @media (max-width: 374px) {
   .rail-tail {
-    gap: 6px;
+    gap: 5px;
   }
 
   .period-units {
-    grid-template-columns: repeat(4, 24px);
+    grid-template-columns: repeat(4, 23px);
   }
 
   .period-thumb {
-    width: 24px;
+    width: 23px;
   }
 
   .period-divider {
@@ -14014,7 +14063,12 @@ body.chat-expanded-open .toast-region {
   .period-slot-edge,
   .period-step-btn,
   .period-custom-mark {
-    width: 15px;
+    width: 20px;
+  }
+
+  .period-clear {
+    width: 20px;
+    height: 20px;
   }
 
   .period-trigger {
@@ -14022,7 +14076,31 @@ body.chat-expanded-open .toast-region {
   }
 
   .rail-actions {
-    grid-template-columns: repeat(3, 30px);
+    grid-template-columns: repeat(3, 27px);
+  }
+}
+
+@media (max-width: 359px) {
+  .rail-tail {
+    gap: 4px;
+  }
+
+  .period-units {
+    grid-template-columns: repeat(4, 22px);
+  }
+
+  .period-thumb {
+    width: 22px;
+  }
+
+  .period-slot-edge,
+  .period-step-btn,
+  .period-custom-mark {
+    width: 18px;
+  }
+
+  .rail-actions {
+    grid-template-columns: repeat(3, 26px);
   }
 }
 
