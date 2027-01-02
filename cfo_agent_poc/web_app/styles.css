@@ -6884,7 +6884,8 @@ svg.filter-more-caret {
 }
 
 .ledger-table th:nth-child(1) {
-  width: 118px;
+  /* 跨年日期是「2026年12月31日 17:12」，13px 下约 140px，再加左右各 20px 内边距 */
+  width: 186px;
 }
 
 .ledger-table th:nth-child(3) {
